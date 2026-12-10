@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Tests
+.pytest_cache/
+
+# PyInstaller & release binaries
+build/
+dist/
+release/*.zip
+release/COMBoardDiff/*.exe
