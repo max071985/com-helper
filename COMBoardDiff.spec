@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files
+
+datas = [('assets/app.ico', 'assets')]
+datas += collect_data_files('certifi')
 
 
 a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets/app.ico', 'assets')],
+    datas=datas,
     hiddenimports=['serial.tools.list_ports_windows', 'serial.win32'],
     hookspath=[],
     hooksconfig={},

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import ctypes
 from pathlib import Path
+import queue
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from typing import Literal
+from typing import Callable, Literal
+import webbrowser
 
 from diff_engine import (
     DiffOptions,
@@ -39,6 +42,23 @@ from workflow_engine import (
     format_script_text,
     format_test_report,
     parse_script_text,
+)
+from updater import (
+    APP_VERSION,
+    RELEASES_PAGE_URL,
+    ReleaseAsset,
+    ReleaseInfo,
+    UpdateCheckResult,
+    UpdateError,
+    UpdateSettings,
+    UpdateSettingsStore,
+    can_write_directory,
+    check_for_updates,
+    default_updates_dir,
+    download_release_asset,
+    extract_exe_from_zip,
+    is_frozen_executable,
+    launch_windows_self_update,
 )
 
 
@@ -95,10 +115,24 @@ class BoardDiffApp:
         root: tk.Tk,
         serial_manager: SerialManager | None = None,
         workflow_store: WorkflowStore | None = None,
+        update_settings_store: UpdateSettingsStore | None = None,
+        update_checker: Callable[..., UpdateCheckResult] | None = None,
+        asset_downloader: Callable[..., Path] | None = None,
     ) -> None:
         self.root = root
         self.serial = serial_manager or SerialManager()
         self.workflow_store = workflow_store or WorkflowStore()
+        self.update_settings_store = update_settings_store or UpdateSettingsStore()
+        self.update_settings: UpdateSettings = self._safe_load_update_settings()
+        self._update_checker = update_checker or check_for_updates
+        self._asset_downloader = asset_downloader or download_release_asset
+        self._update_queue: queue.Queue[tuple[str, object]] = queue.Queue()
+        self._update_check_in_progress = False
+        self._update_download_in_progress = False
+        self._update_cancel_event = threading.Event()
+        self._last_update_result: UpdateCheckResult | None = None
+        self._updates_dialog: tk.Toplevel | None = None
+        self._update_silent_check = False
 
         self.good_log: str = ""
         self.test_log: str = ""
@@ -141,6 +175,8 @@ class BoardDiffApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._poll_job = self.root.after(40, self._poll_serial_queue)
+        if self.update_settings.check_on_startup:
+            self.root.after(1500, lambda: self.start_update_check(silent=True))
 
     def _safe_load_workflows(self) -> list[Workflow]:
         try:
@@ -148,8 +184,14 @@ class BoardDiffApp:
         except Exception:
             return []
 
+    def _safe_load_update_settings(self) -> UpdateSettings:
+        try:
+            return self.update_settings_store.load()
+        except Exception:
+            return UpdateSettings()
+
     def _configure_window(self) -> None:
-        self.root.title("COM Board Diff")
+        self.root.title(f"COM Board Diff v{APP_VERSION}")
         self.root.geometry("1280x820")
         self.root.minsize(960, 620)
         self.root.configure(bg=BG_APP)
@@ -341,6 +383,14 @@ class BoardDiffApp:
             command=self.toggle_connection,
         )
         self.connect_btn.pack(side=tk.LEFT)
+
+        self.updates_btn = ttk.Button(
+            card,
+            text="Updates",
+            style="Small.TButton",
+            command=self.open_updates_dialog,
+        )
+        self.updates_btn.pack(side=tk.RIGHT, padx=(8, 0))
 
         status_wrap = tk.Frame(card, bg=BG_CARD)
         status_wrap.pack(side=tk.RIGHT, padx=(12, 0))
@@ -1197,6 +1247,7 @@ class BoardDiffApp:
             action = self.runner.tick()
             self._handle_runner_action(action)
 
+        self._poll_update_queue()
         self._poll_job = self.root.after(40, self._poll_serial_queue)
 
     def _handle_serial_data(self, chunk: str) -> None:
@@ -2408,7 +2459,561 @@ class BoardDiffApp:
         except OSError as exc:
             messagebox.showerror("Export Failed", f"Could not write report:\n{exc}")
 
+    # ------------------------------------------------------------------
+    # Remote release updates
+    # ------------------------------------------------------------------
+
+    def _save_update_settings(self) -> None:
+        try:
+            self.update_settings_store.save(self.update_settings)
+        except OSError:
+            pass
+
+    def start_update_check(self, silent: bool = False) -> None:
+        if self._update_check_in_progress:
+            return
+        self._update_check_in_progress = True
+        self._update_silent_check = silent
+        repo_slug = self.update_settings.repo_slug
+        include_pre = self.update_settings.include_prereleases
+
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._refresh_updates_dialog(checking=True)
+
+        def _worker() -> None:
+            try:
+                result = self._update_checker(
+                    current_version=APP_VERSION,
+                    repo_slug=repo_slug,
+                    include_prereleases=include_pre,
+                )
+                self._update_queue.put(("check_done", result))
+            except Exception as exc:
+                self._update_queue.put(("check_error", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True, name="UpdateChecker").start()
+
+    def _poll_update_queue(self) -> None:
+        while True:
+            try:
+                kind, payload = self._update_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if kind == "check_done" and isinstance(payload, UpdateCheckResult):
+                self._update_check_in_progress = False
+                self._handle_update_check_done(payload)
+            elif kind == "check_error":
+                self._update_check_in_progress = False
+                self._handle_update_check_error(str(payload))
+            elif kind == "download_progress":
+                downloaded, total = payload  # type: ignore[misc]
+                self._handle_download_progress(int(downloaded), int(total))
+            elif kind == "download_done":
+                mode, path, rel = payload  # type: ignore[misc]
+                self._update_download_in_progress = False
+                self._handle_download_done(str(mode), Path(path), rel)
+            elif kind == "download_cancelled":
+                self._update_download_in_progress = False
+                self._handle_download_cancelled()
+            elif kind == "download_error":
+                self._update_download_in_progress = False
+                self._handle_download_error(str(payload))
+
+    def _update_updates_button_badge(self, result: UpdateCheckResult | None) -> None:
+        if result is not None and result.update_available and result.latest_release is not None:
+            self.updates_btn.configure(
+                text=f"Update v{result.latest_release.version}",
+                style="Primary.TButton",
+            )
+        else:
+            self.updates_btn.configure(text="Updates", style="Small.TButton")
+
+    def _handle_update_check_done(self, result: UpdateCheckResult) -> None:
+        self._last_update_result = result
+        self._update_updates_button_badge(result)
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._refresh_updates_dialog()
+
+    def _handle_update_check_error(self, message: str) -> None:
+        silent = self._update_silent_check
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._refresh_updates_dialog(error_message=message)
+        elif not silent:
+            messagebox.showerror("Update Check Failed", message)
+
+    @staticmethod
+    def _format_bytes(num_bytes: int) -> str:
+        if num_bytes <= 0:
+            return "unknown size"
+        if num_bytes < 1024:
+            return f"{num_bytes} B"
+        if num_bytes < 1024 * 1024:
+            return f"{num_bytes / 1024:.1f} KB"
+        return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+    def open_updates_dialog(self, auto_fetch: bool = True) -> tk.Toplevel:
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._updates_dialog.lift()
+            self._updates_dialog.focus_force()
+            if auto_fetch and not self._update_check_in_progress:
+                self.start_update_check(silent=False)
+            return self._updates_dialog
+
+        win = tk.Toplevel(self.root)
+        win.title("Updates & Releases")
+        win.geometry("640x480")
+        win.minsize(540, 400)
+        win.configure(bg=BG_APP)
+        win.transient(self.root)
+        self._updates_dialog = win
+
+        container = tk.Frame(win, bg=BG_APP, padx=14, pady=12)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        header = tk.Frame(
+            container,
+            bg=BG_CARD,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+            padx=12,
+            pady=10,
+        )
+        header.pack(fill=tk.X)
+
+        ttk.Label(
+            header,
+            text=f"Installed version: v{APP_VERSION}",
+            font=FONT_TITLE,
+            style="Card.TLabel",
+        ).pack(side=tk.LEFT)
+
+        repo_link = tk.Label(
+            header,
+            text=f"github.com/{self.update_settings.repo_slug}",
+            font=FONT_UI,
+            bg=BG_CARD,
+            fg=ACCENT_BLUE,
+            cursor="hand2",
+        )
+        repo_link.pack(side=tk.RIGHT)
+        repo_link.bind("<Button-1>", lambda _e: self.open_releases_page(RELEASES_PAGE_URL))
+
+        controls = tk.Frame(container, bg=BG_APP, pady=8)
+        controls.pack(fill=tk.X)
+
+        self._upd_fetch_btn = ttk.Button(
+            controls,
+            text="Fetch Releases",
+            style="Primary.TButton",
+            command=lambda: self.start_update_check(silent=False),
+        )
+        self._upd_fetch_btn.pack(side=tk.LEFT)
+
+        self._upd_prerelease_var = tk.BooleanVar(value=self.update_settings.include_prereleases)
+        self._upd_startup_var = tk.BooleanVar(value=self.update_settings.check_on_startup)
+
+        def _on_toggle_settings() -> None:
+            self.update_settings.include_prereleases = bool(self._upd_prerelease_var.get())
+            self.update_settings.check_on_startup = bool(self._upd_startup_var.get())
+            self._save_update_settings()
+
+        ttk.Checkbutton(
+            controls,
+            text="Include pre-releases",
+            variable=self._upd_prerelease_var,
+            command=_on_toggle_settings,
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
+        ttk.Checkbutton(
+            controls,
+            text="Check on startup",
+            variable=self._upd_startup_var,
+            command=_on_toggle_settings,
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
+        self._upd_status_var = tk.StringVar(value="Click 'Fetch Releases' to check remote versions.")
+        self._upd_status_lbl = tk.Label(
+            container,
+            textvariable=self._upd_status_var,
+            font=FONT_UI_BOLD,
+            bg=BG_SUBTLE,
+            fg=TEXT_PRIMARY,
+            anchor=tk.W,
+            padx=10,
+            pady=6,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+        )
+        self._upd_status_lbl.pack(fill=tk.X, pady=(0, 8))
+
+        release_row = tk.Frame(container, bg=BG_APP)
+        release_row.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(release_row, text="Release", style="TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        self._upd_release_var = tk.StringVar(value="")
+        self._upd_release_combo = ttk.Combobox(
+            release_row,
+            textvariable=self._upd_release_var,
+            state="readonly",
+            width=32,
+        )
+        self._upd_release_combo.pack(side=tk.LEFT)
+        self._upd_release_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_update_release_selected())
+
+        self._upd_asset_var = tk.StringVar(value="No release selected")
+        ttk.Label(
+            release_row,
+            textvariable=self._upd_asset_var,
+            style="Muted.TLabel",
+        ).pack(side=tk.RIGHT)
+
+        notes_frame = tk.Frame(
+            container,
+            bg=BG_CARD,
+            highlightbackground=BORDER_COLOR,
+            highlightthickness=1,
+        )
+        notes_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        notes_scroll = ttk.Scrollbar(notes_frame, orient=tk.VERTICAL)
+        notes_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._upd_notes_text = tk.Text(
+            notes_frame,
+            font=FONT_UI,
+            bg=BG_CARD,
+            fg=TEXT_PRIMARY,
+            wrap=tk.WORD,
+            relief=tk.FLAT,
+            padx=10,
+            pady=8,
+            yscrollcommand=notes_scroll.set,
+        )
+        self._upd_notes_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        notes_scroll.configure(command=self._upd_notes_text.yview)
+        self._upd_notes_text.configure(state=tk.DISABLED)
+
+        prog_row = tk.Frame(container, bg=BG_APP)
+        prog_row.pack(fill=tk.X, pady=(0, 8))
+        self._upd_progress_bar = ttk.Progressbar(prog_row, mode="determinate", maximum=100)
+        self._upd_progress_bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self._upd_progress_var = tk.StringVar(value="")
+        ttk.Label(prog_row, textvariable=self._upd_progress_var, style="Muted.TLabel", width=22).pack(
+            side=tk.RIGHT
+        )
+
+        btn_row = tk.Frame(container, bg=BG_APP)
+        btn_row.pack(fill=tk.X)
+
+        ttk.Button(
+            btn_row,
+            text="Open Releases Page",
+            style="Small.TButton",
+            command=self.open_releases_page,
+        ).pack(side=tk.LEFT)
+
+        def _close_dialog() -> None:
+            if self._update_download_in_progress:
+                self._cancel_update_download()
+            if win.winfo_exists():
+                win.destroy()
+            self._updates_dialog = None
+
+        win.protocol("WM_DELETE_WINDOW", _close_dialog)
+
+        ttk.Button(btn_row, text="Close", command=_close_dialog).pack(side=tk.RIGHT, padx=(6, 0))
+        self._upd_install_btn = ttk.Button(
+            btn_row,
+            text="Install & Restart",
+            style="Primary.TButton",
+            command=self.install_selected_release,
+        )
+        self._upd_install_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        self._upd_download_btn = ttk.Button(
+            btn_row,
+            text="Download…",
+            command=self.download_selected_release,
+        )
+        self._upd_download_btn.pack(side=tk.RIGHT)
+
+        self._upd_release_map: dict[str, ReleaseInfo] = {}
+        self._refresh_updates_dialog()
+
+        if auto_fetch and not self._update_check_in_progress:
+            self.start_update_check(silent=False)
+
+        return win
+
+    def _get_selected_update_release(self) -> ReleaseInfo | None:
+        if not hasattr(self, "_upd_release_map"):
+            return None
+        return self._upd_release_map.get(self._upd_release_var.get())
+
+    def _refresh_updates_dialog(
+        self,
+        checking: bool = False,
+        error_message: str | None = None,
+    ) -> None:
+        if self._updates_dialog is None or not self._updates_dialog.winfo_exists():
+            return
+
+        if checking or self._update_check_in_progress:
+            self._upd_status_var.set(
+                f"Checking {self.update_settings.repo_slug} for releases…"
+            )
+            self._upd_status_lbl.configure(bg=BG_SUBTLE, fg=TEXT_PRIMARY)
+            self._upd_fetch_btn.configure(state=tk.DISABLED)
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+            return
+
+        self._upd_fetch_btn.configure(
+            state=tk.DISABLED if self._update_download_in_progress else tk.NORMAL
+        )
+
+        if error_message:
+            self._upd_status_var.set(f"Error: {error_message}")
+            self._upd_status_lbl.configure(bg="#FEE2E2", fg="#991B1B")
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+            return
+
+        res = self._last_update_result
+        if res is None:
+            self._upd_status_var.set("Click 'Fetch Releases' to check remote versions.")
+            self._upd_status_lbl.configure(bg=BG_SUBTLE, fg=TEXT_PRIMARY)
+            self._upd_release_combo.configure(values=[])
+            self._upd_release_var.set("")
+            self._upd_asset_var.set("No release selected")
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+            return
+
+        self._upd_status_var.set(res.status_message)
+        if res.update_available:
+            self._upd_status_lbl.configure(bg="#DBEAFE", fg="#1E40AF")
+        elif res.latest_release is not None:
+            self._upd_status_lbl.configure(bg="#DCFCE7", fg="#166534")
+        else:
+            self._upd_status_lbl.configure(bg=BG_SUBTLE, fg=TEXT_MUTED)
+
+        self._upd_release_map = {}
+        labels: list[str] = []
+        for idx, rel in enumerate(res.available_releases):
+            suffix = " (Latest)" if idx == 0 else (" (Pre-release)" if rel.prerelease else "")
+            label = f"{rel.tag_name or rel.version}{suffix}"
+            if label in self._upd_release_map:
+                label = f"{label} #{idx + 1}"
+            self._upd_release_map[label] = rel
+            labels.append(label)
+
+        self._upd_release_combo.configure(values=labels)
+        if labels:
+            if self._upd_release_var.get() not in self._upd_release_map:
+                self._upd_release_var.set(labels[0])
+        else:
+            self._upd_release_var.set("")
+        self._on_update_release_selected()
+
+    def _on_update_release_selected(self) -> None:
+        if self._updates_dialog is None or not self._updates_dialog.winfo_exists():
+            return
+
+        rel = self._get_selected_update_release()
+        self._upd_notes_text.configure(state=tk.NORMAL)
+        self._upd_notes_text.delete("1.0", tk.END)
+
+        if rel is None:
+            self._upd_notes_text.insert(
+                "1.0",
+                "No releases have been published to this repository yet.\n\n"
+                f"Remote: https://github.com/{self.update_settings.repo_slug}/releases",
+            )
+            self._upd_notes_text.configure(state=tk.DISABLED)
+            self._upd_asset_var.set("No releases available")
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+            return
+
+        notes = rel.body or "(No release notes provided.)"
+        header = f"{rel.name} ({rel.tag_name})"
+        if rel.published_at:
+            header += f" — {rel.published_at[:10]}"
+        self._upd_notes_text.insert("1.0", f"{header}\n{'-' * len(header)}\n\n{notes}")
+        self._upd_notes_text.configure(state=tk.DISABLED)
+
+        asset = rel.preferred_asset
+        if asset is not None:
+            self._upd_asset_var.set(f"Asset: {asset.name} ({self._format_bytes(asset.size)})")
+            dl_state = tk.DISABLED if self._update_download_in_progress else tk.NORMAL
+            self._upd_download_btn.configure(state=dl_state)
+            install_ok = (
+                is_frozen_executable()
+                and not self._update_download_in_progress
+                and asset.name.lower().endswith((".exe", ".zip"))
+            )
+            self._upd_install_btn.configure(state=tk.NORMAL if install_ok else tk.DISABLED)
+        else:
+            self._upd_asset_var.set("No downloadable binary asset attached")
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+
+    def open_releases_page(self, url: str | None = None) -> None:
+        target = url
+        if target is None:
+            rel = self._get_selected_update_release()
+            target = rel.html_url if rel is not None and rel.html_url else RELEASES_PAGE_URL
+        webbrowser.open(target)
+
+    def download_selected_release(self) -> None:
+        rel = self._get_selected_update_release()
+        if rel is None or rel.preferred_asset is None:
+            messagebox.showinfo("No Asset", "The selected release has no downloadable binary.")
+            return
+        dest = filedialog.askdirectory(
+            title="Choose Folder to Save Release",
+            parent=self._updates_dialog if self._updates_dialog and self._updates_dialog.winfo_exists() else self.root,
+        )
+        if not dest:
+            return
+        self._start_asset_download(rel, rel.preferred_asset, Path(dest), mode="download")
+
+    def install_selected_release(self) -> None:
+        rel = self._get_selected_update_release()
+        if rel is None or rel.preferred_asset is None:
+            messagebox.showinfo("No Asset", "The selected release has no downloadable binary.")
+            return
+        if not is_frozen_executable():
+            messagebox.showinfo(
+                "Source Run",
+                "In-place Install & Restart is available for the packaged COMBoardDiff.exe.\n"
+                "Use 'Download…' or 'git pull' when running from source.",
+            )
+            return
+
+        target_dir = Path(sys.executable).resolve().parent
+        if not can_write_directory(target_dir):
+            messagebox.showwarning(
+                "Folder Not Writable",
+                f"Cannot write to '{target_dir}'. Choose a folder with 'Download…' instead.",
+            )
+            self.download_selected_release()
+            return
+
+        staging_dir = default_updates_dir() / f"rel_{rel.version or rel.tag_name}"
+        self._start_asset_download(rel, rel.preferred_asset, staging_dir, mode="install")
+
+    def _start_asset_download(
+        self,
+        release: ReleaseInfo,
+        asset: ReleaseAsset,
+        dest_dir: Path,
+        mode: Literal["download", "install"],
+    ) -> None:
+        if self._update_download_in_progress:
+            return
+        self._update_download_in_progress = True
+        self._update_cancel_event.clear()
+
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._upd_progress_bar.configure(value=0)
+            self._upd_progress_var.set(f"Downloading {asset.name}…")
+            self._upd_fetch_btn.configure(state=tk.DISABLED)
+            self._upd_download_btn.configure(state=tk.DISABLED)
+            self._upd_install_btn.configure(state=tk.DISABLED)
+
+        def _progress(downloaded: int, total: int) -> None:
+            self._update_queue.put(("download_progress", (downloaded, total)))
+
+        def _worker() -> None:
+            try:
+                saved_path = self._asset_downloader(
+                    asset,
+                    dest_dir,
+                    progress_cb=_progress,
+                    cancel_event=self._update_cancel_event,
+                )
+                self._update_queue.put(("download_done", (mode, str(saved_path), release)))
+            except UpdateError as exc:
+                if self._update_cancel_event.is_set() or "cancelled" in str(exc).lower():
+                    self._update_queue.put(("download_cancelled", None))
+                else:
+                    self._update_queue.put(("download_error", str(exc)))
+            except Exception as exc:
+                self._update_queue.put(("download_error", str(exc)))
+
+        threading.Thread(target=_worker, daemon=True, name="UpdateDownloader").start()
+
+    def _cancel_update_download(self) -> None:
+        self._update_cancel_event.set()
+
+    def _handle_download_progress(self, downloaded: int, total: int) -> None:
+        if self._updates_dialog is None or not self._updates_dialog.winfo_exists():
+            return
+        if total > 0:
+            pct = min(100.0, (downloaded / total) * 100.0)
+            self._upd_progress_bar.configure(value=pct)
+            self._upd_progress_var.set(
+                f"{pct:.0f}% ({self._format_bytes(downloaded)})"
+            )
+        else:
+            self._upd_progress_var.set(self._format_bytes(downloaded))
+
+    def _handle_download_done(self, mode: str, saved_path: Path, release: ReleaseInfo) -> None:
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._upd_progress_bar.configure(value=100)
+            self._upd_progress_var.set(f"Saved: {saved_path.name}")
+            self._refresh_updates_dialog()
+
+        if mode == "download":
+            messagebox.showinfo(
+                "Download Complete",
+                f"Downloaded {release.tag_name} to:\n{saved_path}",
+                parent=self._updates_dialog
+                if self._updates_dialog and self._updates_dialog.winfo_exists()
+                else self.root,
+            )
+            return
+
+        try:
+            exe_path = (
+                extract_exe_from_zip(saved_path, saved_path.parent)
+                if saved_path.suffix.lower() == ".zip"
+                else saved_path
+            )
+            launch_windows_self_update(
+                source_exe=exe_path,
+                target_exe=Path(sys.executable),
+                cleanup_dir=saved_path.parent,
+            )
+            self.on_close()
+        except Exception as exc:
+            messagebox.showerror("Install Failed", f"Could not apply update:\n{exc}")
+
+    def _handle_download_cancelled(self) -> None:
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._upd_progress_bar.configure(value=0)
+            self._upd_progress_var.set("Cancelled")
+            self._refresh_updates_dialog()
+
+    def _handle_download_error(self, message: str) -> None:
+        if self._updates_dialog is not None and self._updates_dialog.winfo_exists():
+            self._upd_progress_bar.configure(value=0)
+            self._upd_progress_var.set("Download failed")
+            self._refresh_updates_dialog(error_message=message)
+        else:
+            messagebox.showerror("Download Failed", message)
+
     def on_close(self) -> None:
+        self._update_cancel_event.set()
+        if self._updates_dialog is not None:
+            try:
+                if self._updates_dialog.winfo_exists():
+                    self._updates_dialog.destroy()
+            except Exception:
+                pass
+            self._updates_dialog = None
         if self._terminal_diff_job is not None:
             try:
                 self.root.after_cancel(self._terminal_diff_job)

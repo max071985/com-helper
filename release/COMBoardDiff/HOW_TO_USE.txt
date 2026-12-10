@@ -45,3 +45,6 @@ Reading the Comparison
 - Navigation       : Use the Up / Down arrows to jump between differences.
 - Files            : Use Load, Save, or Export Diff... to save logs or
   a unified diff report.
+- Updates          : Click "Updates" in the top-right bar to fetch new
+  versions from https://github.com/max071985/com-helper/releases,
+  download a release, or install & restart COMBoardDiff.exe.

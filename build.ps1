@@ -22,6 +22,7 @@ python -m PyInstaller `
     --name COMBoardDiff `
     --icon assets\app.ico `
     --add-data "assets\app.ico;assets" `
+    --collect-data certifi `
     --hidden-import serial.tools.list_ports_windows `
     --hidden-import serial.win32 `
     app.py
