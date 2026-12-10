@@ -16,7 +16,7 @@ import threading
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 import zipfile
 
 
@@ -31,6 +31,25 @@ USER_AGENT = f"COMBoardDiff/{APP_VERSION}"
 REQUEST_TIMEOUT_S = 15.0
 DOWNLOAD_TIMEOUT_S = 60.0
 SETTINGS_SCHEMA_VERSION = 1
+MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024
+
+ALLOWED_WEB_HOSTS = frozenset({"github.com"})
+ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com",
+    }
+)
+
+_REPO_SLUG_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"
+)
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_UNSAFE_BATCH_CHARS = frozenset('"%!&|<>^\r\n\0')
 
 _VERSION_RE = re.compile(
     r"^(?:[a-zA-Z_-]*?)(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
@@ -39,6 +58,62 @@ _VERSION_RE = re.compile(
 
 class UpdateError(RuntimeError):
     """Raised when checking for, downloading, or applying an update fails."""
+
+
+def validate_repo_slug(slug: str) -> str:
+    """Validate and normalize a GitHub 'owner/repo' slug."""
+    cleaned = (slug or "").strip().strip("/")
+    if not cleaned or ".." in cleaned.split("/") or not _REPO_SLUG_RE.match(cleaned):
+        raise UpdateError(f"Invalid GitHub repository slug: {slug!r}")
+    return cleaned
+
+
+def is_trusted_github_host(hostname: str, allowed_hosts: frozenset[str]) -> bool:
+    """Return True if hostname is an allowed GitHub host or download CDN subdomain."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host in allowed_hosts:
+        return True
+    if allowed_hosts is ALLOWED_DOWNLOAD_HOSTS and host.endswith(".githubusercontent.com"):
+        return len(host) > len(".githubusercontent.com")
+    return False
+
+
+def validate_https_url(
+    url: str,
+    allowed_hosts: frozenset[str] = ALLOWED_DOWNLOAD_HOSTS,
+) -> str:
+    """Validate that url is a credential-free HTTPS URL on a trusted GitHub host."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https":
+        raise UpdateError(f"Refusing non-HTTPS URL: {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise UpdateError("Refusing URL containing embedded credentials.")
+    hostname = parsed.hostname or ""
+    if not is_trusted_github_host(hostname, allowed_hosts):
+        raise UpdateError(f"Refusing untrusted host {hostname!r} in URL: {url!r}")
+    return cleaned
+
+
+def safe_staging_subdir(version_label: str, base_dir: Path | None = None) -> Path:
+    """Return a sanitized staging directory strictly contained within base_dir."""
+    root = (base_dir or default_updates_dir()).resolve()
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", (version_label or "").strip())
+    sanitized = sanitized.lstrip("._") or "release"
+    target = (root / f"rel_{sanitized}").resolve()
+    if not target.is_relative_to(root):
+        raise UpdateError(f"Invalid staging directory for version {version_label!r}")
+    return target
+
+
+def _validate_batch_path(path: Path, label: str) -> str:
+    """Resolve a path and reject characters that could inject commands into cmd.exe .bat."""
+    resolved = str(path.resolve())
+    if not resolved or any(ch in _UNSAFE_BATCH_CHARS for ch in resolved):
+        raise UpdateError(f"Unsafe characters in {label} path: {resolved!r}")
+    return resolved
 
 
 def parse_version(
@@ -192,7 +267,11 @@ class UpdateSettings:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UpdateSettings:
-        slug = str(data.get("repo_slug") or DEFAULT_REPO_SLUG).strip() or DEFAULT_REPO_SLUG
+        raw_slug = str(data.get("repo_slug") or DEFAULT_REPO_SLUG)
+        try:
+            slug = validate_repo_slug(raw_slug)
+        except UpdateError:
+            slug = DEFAULT_REPO_SLUG
         return cls(
             repo_slug=slug,
             include_prereleases=bool(data.get("include_prereleases", False)),
@@ -261,6 +340,14 @@ def create_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+class _HttpsOnlyRedirectHandler(HTTPRedirectHandler):
+    """Ensure HTTP redirects stay on HTTPS and trusted GitHub hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_https_url(newurl, ALLOWED_DOWNLOAD_HOSTS)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _default_open(
     req: Request,
     timeout: float,
@@ -268,7 +355,11 @@ def _default_open(
 ) -> Any:
     if opener is not None:
         return opener(req, timeout=timeout)
-    return urlopen(req, timeout=timeout, context=create_ssl_context())
+    url_opener = build_opener(
+        HTTPSHandler(context=create_ssl_context()),
+        _HttpsOnlyRedirectHandler(),
+    )
+    return url_opener.open(req, timeout=timeout)
 
 
 def _normalize_version_string(tag_name: str) -> str:
@@ -283,7 +374,11 @@ def _parse_release_item(item: dict[str, Any]) -> ReleaseInfo:
     version = _normalize_version_string(tag_name)
     name = str(item.get("name") or tag_name or "Release").strip()
     body = str(item.get("body") or "").strip()
-    html_url = str(item.get("html_url") or RELEASES_PAGE_URL).strip()
+    raw_html_url = str(item.get("html_url") or RELEASES_PAGE_URL).strip()
+    try:
+        html_url = validate_https_url(raw_html_url, ALLOWED_WEB_HOSTS)
+    except UpdateError:
+        html_url = RELEASES_PAGE_URL
     published_at = str(item.get("published_at") or "").strip()
     prerelease = bool(item.get("prerelease", False))
     draft = bool(item.get("draft", False))
@@ -332,7 +427,7 @@ def fetch_releases(
     opener: Callable[..., Any] | None = None,
 ) -> list[ReleaseInfo]:
     """Fetch non-draft releases from the GitHub Releases API."""
-    slug = (repo_slug or DEFAULT_REPO_SLUG).strip().strip("/")
+    slug = validate_repo_slug(repo_slug or DEFAULT_REPO_SLUG)
     url = f"{GITHUB_API_BASE}/repos/{slug}/releases?per_page=20"
     req = Request(
         url,
@@ -345,7 +440,7 @@ def fetch_releases(
 
     try:
         with _default_open(req, timeout, opener) as resp:
-            raw_bytes = resp.read()
+            raw_bytes = resp.read(MAX_API_RESPONSE_BYTES + 1)
     except HTTPError as exc:
         if exc.code == 404:
             raise UpdateError(
@@ -357,10 +452,13 @@ def fetch_releases(
                 raise UpdateError(
                     "GitHub API rate limit exceeded. Try again later or open the Releases page."
                 ) from exc
-            raise UpdateError(f"GitHub API access denied (HTTP 403).") from exc
+            raise UpdateError("GitHub API access denied (HTTP 403).") from exc
         raise UpdateError(f"GitHub API returned HTTP {exc.code}.") from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise UpdateError(f"Network error while checking updates: {exc}") from exc
+
+    if len(raw_bytes) > MAX_API_RESPONSE_BYTES:
+        raise UpdateError("GitHub Releases API response exceeded size limit.")
 
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
@@ -420,7 +518,7 @@ def check_for_updates(
     opener: Callable[..., Any] | None = None,
 ) -> UpdateCheckResult:
     """Check remote GitHub Releases and compare against current_version."""
-    slug = (repo_slug or DEFAULT_REPO_SLUG).strip().strip("/")
+    slug = validate_repo_slug(repo_slug or DEFAULT_REPO_SLUG)
     releases = fetch_releases(
         repo_slug=slug,
         include_prereleases=include_prereleases,
@@ -462,13 +560,10 @@ def download_release_asset(
     cancel_event: threading.Event | None = None,
     timeout: float = DOWNLOAD_TIMEOUT_S,
     opener: Callable[..., Any] | None = None,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
 ) -> Path:
     """Download a ReleaseAsset over HTTPS to dest_dir, verifying optional SHA-256 digest."""
-    parsed_url = urlparse(asset.download_url)
-    if parsed_url.scheme.lower() != "https":
-        raise UpdateError(
-            f"Refusing non-HTTPS download URL: {asset.download_url!r}"
-        )
+    safe_url = validate_https_url(asset.download_url, ALLOWED_DOWNLOAD_HOSTS)
 
     safe_name = Path(asset.name).name
     if not safe_name or safe_name in {".", ".."}:
@@ -479,7 +574,7 @@ def download_release_asset(
     part_path = dest_dir / f"{safe_name}.part"
 
     req = Request(
-        asset.download_url,
+        safe_url,
         headers={
             "Accept": "application/octet-stream",
             "User-Agent": USER_AGENT,
@@ -496,6 +591,10 @@ def download_release_asset(
                 content_len = resp.headers.get("Content-Length")
                 if content_len and str(content_len).isdigit():
                     total_bytes = int(content_len)
+            if total_bytes > max_bytes:
+                raise UpdateError(
+                    f"Asset {safe_name} exceeds maximum allowed download size ({max_bytes} bytes)."
+                )
 
             with open(part_path, "wb") as out_fh:
                 while True:
@@ -504,15 +603,21 @@ def download_release_asset(
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        raise UpdateError(
+                            f"Download of {safe_name} exceeded maximum allowed size ({max_bytes} bytes)."
+                        )
                     out_fh.write(chunk)
                     hasher.update(chunk)
-                    downloaded += len(chunk)
                     if progress_cb is not None:
                         progress_cb(downloaded, total_bytes)
 
         expected_digest = (asset.digest or "").strip()
         if expected_digest.lower().startswith("sha256:"):
             expected_hex = expected_digest.split(":", 1)[1].strip().lower()
+            if not _SHA256_HEX_RE.match(expected_hex):
+                raise UpdateError(f"Invalid SHA-256 digest format for {safe_name}.")
             actual_hex = hasher.hexdigest().lower()
             if actual_hex != expected_hex:
                 raise UpdateError(
@@ -541,7 +646,11 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
-def extract_exe_from_zip(zip_path: Path, dest_dir: Path) -> Path:
+def extract_exe_from_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
+) -> Path:
     """Safely extract the main .exe from a release zip into dest_dir without Zip Slip."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -562,18 +671,28 @@ def extract_exe_from_zip(zip_path: Path, dest_dir: Path) -> Path:
             ),
             exe_members[0],
         )
+        if preferred.file_size > max_bytes:
+            raise UpdateError(
+                f"Archive entry '{preferred.filename}' exceeds maximum allowed size ({max_bytes} bytes)."
+            )
         safe_name = Path(preferred.filename).name
         if not safe_name or safe_name in {".", ".."}:
             raise UpdateError(f"Invalid executable entry in archive: {preferred.filename!r}")
 
         target_path = dest_dir / safe_name
         part_path = dest_dir / f"{safe_name}.part"
+        extracted_bytes = 0
         try:
             with zf.open(preferred, "r") as src_fh, open(part_path, "wb") as dst_fh:
                 while True:
                     chunk = src_fh.read(65536)
                     if not chunk:
                         break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > max_bytes:
+                        raise UpdateError(
+                            f"Extracted executable '{safe_name}' exceeded maximum allowed size ({max_bytes} bytes)."
+                        )
                     dst_fh.write(chunk)
             os.replace(part_path, target_path)
             return target_path
@@ -614,12 +733,21 @@ def build_windows_update_script(
     cleanup_dir: Path | None = None,
 ) -> str:
     """Build a Windows .bat script that waits for pid, replaces target_exe, and relaunches."""
-    src = str(source_exe)
-    dst = str(target_exe)
+    if int(pid) <= 0:
+        raise UpdateError(f"Invalid process ID for update script: {pid!r}")
+
+    src = _validate_batch_path(source_exe, "source_exe")
+    dst = _validate_batch_path(target_exe, "target_exe")
     bak = f"{dst}.bak"
-    cleanup_line = (
-        f'rmdir /S /Q "{cleanup_dir}" >nul 2>&1\n' if cleanup_dir is not None else ""
-    )
+
+    cleanup_line = ""
+    if cleanup_dir is not None:
+        resolved_cleanup = cleanup_dir.resolve()
+        if resolved_cleanup.parent == resolved_cleanup:
+            raise UpdateError("Refusing to clean up a filesystem root directory.")
+        cleanup_str = _validate_batch_path(resolved_cleanup, "cleanup_dir")
+        cleanup_line = f'rmdir /S /Q "{cleanup_str}" >nul 2>&1\r\n'
+
     return (
         "@echo off\r\n"
         "setlocal\r\n"
@@ -658,14 +786,18 @@ def launch_windows_self_update(
     cleanup_dir: Path | None = None,
 ) -> Path:
     """Write and launch the detached Windows self-update batch script."""
-    resolved_target = target_exe or Path(sys.executable)
+    resolved_target = (target_exe or Path(sys.executable)).resolve()
+    resolved_source = source_exe.resolve()
+    if resolved_source.suffix.lower() != ".exe" or resolved_target.suffix.lower() != ".exe":
+        raise UpdateError("Self-update source and target must both be .exe files.")
+
     resolved_pid = os.getpid() if pid is None else int(pid)
-    script_dir = cleanup_dir or default_updates_dir()
+    script_dir = default_updates_dir()
     script_dir.mkdir(parents=True, exist_ok=True)
     bat_path = script_dir / "apply_update.bat"
     script_text = build_windows_update_script(
         pid=resolved_pid,
-        source_exe=source_exe,
+        source_exe=resolved_source,
         target_exe=resolved_target,
         cleanup_dir=cleanup_dir,
     )

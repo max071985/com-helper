@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 from pathlib import Path
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
@@ -44,6 +45,7 @@ from workflow_engine import (
     parse_script_text,
 )
 from updater import (
+    ALLOWED_WEB_HOSTS,
     APP_VERSION,
     RELEASES_PAGE_URL,
     ReleaseAsset,
@@ -54,11 +56,12 @@ from updater import (
     UpdateSettingsStore,
     can_write_directory,
     check_for_updates,
-    default_updates_dir,
     download_release_asset,
     extract_exe_from_zip,
     is_frozen_executable,
     launch_windows_self_update,
+    safe_staging_subdir,
+    validate_https_url,
 )
 
 
@@ -93,6 +96,13 @@ def _resource_path(relative: str) -> Path:
     """Resolve a bundled resource path in both source and frozen PyInstaller runs."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base / relative
+
+
+def _safe_filename_stem(name: str, fallback: str = "export") -> str:
+    """Sanitize a user-supplied name into a safe filename stem."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", (name or "").strip().lower())
+    cleaned = cleaned.strip("._")
+    return cleaned or fallback
 
 
 def _enable_high_dpi() -> None:
@@ -2171,7 +2181,7 @@ class BoardDiffApp:
             return
         path = filedialog.asksaveasfilename(
             title="Export Workflow",
-            initialfile=f"{wf.name.replace(' ', '_').lower()}.json",
+            initialfile=f"{_safe_filename_stem(wf.name, 'workflow')}.json",
             defaultextension=".json",
             filetypes=[("Workflow JSON", "*.json"), ("All files", "*.*")],
         )
@@ -2448,7 +2458,7 @@ class BoardDiffApp:
             return
         path = filedialog.asksaveasfilename(
             title="Export Unit Test Report",
-            initialfile=f"{self.last_test_result.workflow_name.replace(' ', '_').lower()}_report.txt",
+            initialfile=f"{_safe_filename_stem(self.last_test_result.workflow_name, 'test')}_report.txt",
             defaultextension=".txt",
             filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
         )
@@ -2864,7 +2874,11 @@ class BoardDiffApp:
         if target is None:
             rel = self._get_selected_update_release()
             target = rel.html_url if rel is not None and rel.html_url else RELEASES_PAGE_URL
-        webbrowser.open(target)
+        try:
+            safe_url = validate_https_url(target, ALLOWED_WEB_HOSTS)
+        except UpdateError:
+            safe_url = RELEASES_PAGE_URL
+        webbrowser.open(safe_url)
 
     def download_selected_release(self) -> None:
         rel = self._get_selected_update_release()
@@ -2901,7 +2915,7 @@ class BoardDiffApp:
             self.download_selected_release()
             return
 
-        staging_dir = default_updates_dir() / f"rel_{rel.version or rel.tag_name}"
+        staging_dir = safe_staging_subdir(rel.version or rel.tag_name)
         self._start_asset_download(rel, rel.preferred_asset, staging_dir, mode="install")
 
     def _start_asset_download(

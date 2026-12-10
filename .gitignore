@@ -14,3 +14,12 @@ build/
 dist/
 release/*.zip
 release/COMBoardDiff/*.exe
+
+# Secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.secret

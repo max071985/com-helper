@@ -21,14 +21,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import BoardDiffApp
 from serial_manager import SerialManager
 from updater import (
+    ALLOWED_WEB_HOSTS,
     APP_VERSION,
     DEFAULT_REPO_SLUG,
+    MAX_API_RESPONSE_BYTES,
+    RELEASES_PAGE_URL,
     ReleaseAsset,
     ReleaseInfo,
     UpdateCheckResult,
     UpdateError,
     UpdateSettings,
     UpdateSettingsStore,
+    _HttpsOnlyRedirectHandler,
     build_windows_update_script,
     check_for_updates,
     compare_versions,
@@ -37,7 +41,10 @@ from updater import (
     fetch_releases,
     is_newer_version,
     parse_version,
+    safe_staging_subdir,
     select_preferred_asset,
+    validate_https_url,
+    validate_repo_slug,
 )
 from workflow_engine import WorkflowStore
 
@@ -273,7 +280,7 @@ def test_download_release_asset_rejects_bad_checksum_and_non_https(tmp_path: Pat
 
     bad_hash_asset = ReleaseAsset(
         name="COMBoardDiff.exe",
-        download_url="https://example.com/COMBoardDiff.exe",
+        download_url="https://github.com/max071985/com-helper/releases/download/v0.2.0/COMBoardDiff.exe",
         digest="sha256:" + ("0" * 64),
     )
 
@@ -292,7 +299,7 @@ def test_download_release_asset_cancellation(tmp_path: Path) -> None:
     cancel_event.set()
     asset = ReleaseAsset(
         name="COMBoardDiff.exe",
-        download_url="https://example.com/COMBoardDiff.exe",
+        download_url="https://github.com/max071985/com-helper/releases/download/v0.2.0/COMBoardDiff.exe",
     )
     with pytest.raises(UpdateError, match="cancelled"):
         download_release_asset(
@@ -478,6 +485,174 @@ def test_gui_updates_dialog_handles_empty_releases(tmp_path: Path) -> None:
         assert "No releases published" in app._upd_status_var.get()
         assert str(app._upd_download_btn.cget("state")) == tk.DISABLED
         assert str(app._upd_install_btn.cget("state")) == tk.DISABLED
+    finally:
+        app.on_close()
+        gc.collect()
+
+
+# ----------------------------------------------------------------------
+# Security hardening regression tests
+# ----------------------------------------------------------------------
+
+
+def test_validate_repo_slug_and_https_url() -> None:
+    assert validate_repo_slug("max071985/com-helper") == "max071985/com-helper"
+    for bad_slug in ("", "owner", "../../evil", "owner/repo?x=1", "owner/repo#frag", "a/b/c"):
+        with pytest.raises(UpdateError):
+            validate_repo_slug(bad_slug)
+
+    assert (
+        validate_https_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/a.exe"
+        )
+        == "https://objects.githubusercontent.com/github-production-release-asset/a.exe"
+    )
+    for bad_url in (
+        "http://github.com/max071985/com-helper/releases",
+        "file:///C:/Windows/System32/calc.exe",
+        "javascript:alert(1)",
+        "https://evil.example.com/COMBoardDiff.exe",
+        "https://user:pass@github.com/max071985/com-helper",
+    ):
+        with pytest.raises(UpdateError):
+            validate_https_url(bad_url)
+
+    with pytest.raises(UpdateError):
+        validate_https_url("https://objects.githubusercontent.com/file", ALLOWED_WEB_HOSTS)
+
+
+def test_redirect_handler_blocks_downgrade_and_untrusted_host() -> None:
+    from urllib.request import Request
+
+    handler = _HttpsOnlyRedirectHandler()
+    req = Request("https://github.com/max071985/com-helper/releases/download/v0.1.0/a.exe")
+
+    with pytest.raises(UpdateError, match="non-HTTPS"):
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "http://github.com/a.exe"
+        )
+    with pytest.raises(UpdateError, match="untrusted host"):
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "https://evil.example.com/a.exe"
+        )
+
+
+def test_fetch_releases_enforces_size_limit_and_sanitizes_html_url() -> None:
+    oversized = b"[" + (b" " * (MAX_API_RESPONSE_BYTES + 10)) + b"]"
+    with pytest.raises(UpdateError, match="size limit"):
+        fetch_releases(opener=lambda req, timeout=15.0: _FakeHTTPResponse(oversized))
+
+    malicious_payload = [
+        {
+            "tag_name": "v0.2.0",
+            "name": "Evil URL",
+            "body": "Notes",
+            "html_url": "file:///C:/Windows/System32/calc.exe",
+            "prerelease": False,
+            "draft": False,
+            "assets": [],
+        }
+    ]
+    releases = fetch_releases(
+        opener=lambda req, timeout=15.0: _FakeHTTPResponse(
+            json.dumps(malicious_payload).encode("utf-8")
+        )
+    )
+    assert len(releases) == 1
+    assert releases[0].html_url == RELEASES_PAGE_URL
+
+
+def test_download_and_zip_enforce_limits_and_digest_format(tmp_path: Path) -> None:
+    untrusted_asset = ReleaseAsset(
+        name="COMBoardDiff.exe",
+        download_url="https://evil.example.com/COMBoardDiff.exe",
+    )
+    with pytest.raises(UpdateError, match="untrusted host"):
+        download_release_asset(untrusted_asset, tmp_path)
+
+    oversized_asset = ReleaseAsset(
+        name="COMBoardDiff.exe",
+        download_url="https://github.com/max071985/com-helper/releases/download/v0.2.0/COMBoardDiff.exe",
+    )
+    with pytest.raises(UpdateError, match="maximum allowed"):
+        download_release_asset(
+            oversized_asset,
+            tmp_path,
+            opener=lambda req, timeout=60.0: _FakeHTTPResponse(b"A" * 1024),
+            max_bytes=100,
+        )
+    assert not (tmp_path / "COMBoardDiff.exe.part").exists()
+
+    bad_digest_asset = ReleaseAsset(
+        name="COMBoardDiff.exe",
+        download_url="https://github.com/max071985/com-helper/releases/download/v0.2.0/COMBoardDiff.exe",
+        digest="sha256:not-a-valid-hex-digest",
+    )
+    with pytest.raises(UpdateError, match="Invalid SHA-256"):
+        download_release_asset(
+            bad_digest_asset,
+            tmp_path,
+            opener=lambda req, timeout=60.0: _FakeHTTPResponse(b"hello"),
+        )
+
+    zip_path = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("COMBoardDiff.exe", b"B" * 1024)
+    with pytest.raises(UpdateError, match="maximum allowed size"):
+        extract_exe_from_zip(zip_path, tmp_path / "out", max_bytes=100)
+
+
+def test_staging_subdir_and_batch_script_injection_guards(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    for bad_tag in ("../../Windows", '1.0" & calc & "', "..."):
+        staging = safe_staging_subdir(bad_tag, base_dir=root)
+        assert staging.is_relative_to(root)
+        assert staging.parent == root
+
+    with pytest.raises(UpdateError, match="process ID"):
+        build_windows_update_script(
+            pid=0,
+            source_exe=tmp_path / "new.exe",
+            target_exe=tmp_path / "old.exe",
+        )
+
+    with pytest.raises(UpdateError, match="Unsafe characters"):
+        build_windows_update_script(
+            pid=1234,
+            source_exe=tmp_path / 'bad"&calc.exe',
+            target_exe=tmp_path / "old.exe",
+        )
+
+    with pytest.raises(UpdateError, match="root directory"):
+        build_windows_update_script(
+            pid=1234,
+            source_exe=tmp_path / "new.exe",
+            target_exe=tmp_path / "old.exe",
+            cleanup_dir=Path(tmp_path.anchor),
+        )
+
+
+def test_gui_open_releases_page_rejects_non_github_urls(tmp_path: Path, monkeypatch) -> None:
+    root = tk.Tk()
+    root.withdraw()
+    opened_urls: list[str] = []
+    monkeypatch.setattr("app.webbrowser.open", lambda url: opened_urls.append(url) or True)
+
+    app = BoardDiffApp(
+        root,
+        serial_manager=SerialManager(),
+        workflow_store=WorkflowStore(path=tmp_path / "wf.json"),
+        update_settings_store=UpdateSettingsStore(path=tmp_path / "settings.json"),
+    )
+    try:
+        app.open_releases_page("file:///C:/Windows/System32/calc.exe")
+        app.open_releases_page("https://evil.example.com/phish")
+        app.open_releases_page("https://github.com/max071985/com-helper/releases/tag/v0.1.0")
+        assert opened_urls == [
+            RELEASES_PAGE_URL,
+            RELEASES_PAGE_URL,
+            "https://github.com/max071985/com-helper/releases/tag/v0.1.0",
+        ]
     finally:
         app.on_close()
         gc.collect()
