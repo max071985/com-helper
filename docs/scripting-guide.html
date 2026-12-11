@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board scripting guide</title>
+<meta name="claude:search" content="A visual guide to writing COM Board Diff scripts that automate serial-console board tests. Each feature is shown as a worked example: the script, what the board replies, and what the script does next. It is styled like a metro map, with one coloured line per kind of instruction, and ends with recipes, troubleshooting and a reference card. Also known as a scripting manual, cheat sheet or how-to.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a reference manual for engineers, calm and exact, scanned more than read
+   IDEA a metro map: a script is a line, commands are stations, @if is a junction, loops are loop lines
+   PICTURE the hero draws a real script as a metro line, branches and a loop included, beside its text
+   COLOUR white ground, black ink; line colours blue = send, amber = wait, red = decide/loop, green = check
+   TYPE Figtree 800 for headings, Figtree for text, system monospace for scripts
+   LAYOUT title + line legend across the top, then map | script; each section below = script | board replies | outcome */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#111318,#eef1f6);--mute:light-dark(#596170,#9aa3b2);--rule:light-dark(#e3e5ea,#262c37);--panel:light-dark(#f5f6f8,#151a22);--blue:light-dark(#0a5cff,#5b93ff);--red:light-dark(#e6261f,#ff5d55);--amber:#ffb400;--amber-t:light-dark(#8a5d00,#ffc94d);--green:light-dark(#00a05a,#2fd08a);--green-t:light-dark(#007a45,#2fd08a);--str:light-dark(#b0215a,#ff86b0);--term:#0e1116;--term-ink:#dfe5ee;--mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Figtree,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-weight:800;line-height:1.08;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,50px)}
+h2{font-size:clamp(26px,3.2vw,36px);margin-bottom:10px}
+h3{font-size:20px;margin:34px 0 8px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--blue)}
+code,kbd{font-family:var(--mono);font-size:.92em;background:var(--panel);border:1px solid var(--rule);border-radius:5px;padding:0 4px;overflow-wrap:anywhere}
+pre{margin:0;overflow-x:auto;font:14px/1.55 var(--mono)}
+.lede{font-size:18px;color:var(--mute);margin-top:12px;max-width:62ch}
+.top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:end}
+.legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px;margin:0;padding:0;list-style:none}
+.legend li{display:flex;gap:10px;align-items:center;font-size:15px}
+.legend b{display:block}
+.legend span{color:var(--mute);font-size:14px}
+.chip{flex:none;width:34px;height:10px;border-radius:5px;background:var(--c)}
+.hero{margin-top:26px}
+.hero-b{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;margin-top:16px;align-items:start}
+.key{list-style:none;margin:0;padding:0}
+.key li{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--rule);font-size:15.5px}
+.key code{justify-self:start;align-self:start}
+.fig{position:relative;min-height:320px;border:1px solid var(--rule);border-radius:14px;background:var(--bg)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig text{font:600 14px var(--mono);fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.fig text.d{font:400 13px Figtree,"Segoe UI",sans-serif;fill:var(--mute)}
+.nav{position:relative;z-index:5;background:var(--bg);border-block:1px solid var(--rule)}
+.nav .scroll{display:flex;gap:4px;overflow-x:auto;max-width:1240px;margin:0 auto;padding:8px max(5vw,16px)}
+.nav a{flex:none;text-decoration:none;color:var(--ink);font-weight:600;font-size:15px;padding:8px 12px;border-radius:20px}
+.nav a:hover,.nav a.on{background:var(--ink);color:var(--bg)}
+@media(min-width:900px){.nav{position:sticky;top:0}}
+section{border-top:1px solid var(--rule)}
+.sec-h{display:flex;gap:14px;align-items:center;margin-bottom:8px}
+.sec-h .chip{width:48px;height:12px;border-radius:6px}
+.script-box{position:relative;background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:12px 0}
+.script-box .cap,.board .cap,.outcome .cap{font-size:13px;font-weight:600;color:var(--mute);padding:0 14px 6px;display:flex;justify-content:space-between;align-items:center}
+.script .ln{display:block;padding:0 14px 0 11px;border-left:3px solid transparent;white-space:pre}
+.script .f-send{border-color:var(--blue)}
+.script .f-wait{border-color:var(--amber)}
+.script .f-dec{border-color:var(--red)}
+.script .f-chk{border-color:var(--green)}
+.script .f-com{color:var(--mute)}
+.script .d-send{color:var(--blue);font-weight:700}
+.script .d-wait{color:var(--amber-t);font-weight:700}
+.script .d-dec{color:var(--red);font-weight:700}
+.script .d-chk{color:var(--green-t);font-weight:700}
+.script .s{color:var(--str)}
+.script .k{font-weight:700}
+.copy{font:600 13px Figtree,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:7px;padding:5px 10px;min-height:32px;cursor:pointer}
+.copy:hover{border-color:var(--ink)}
+.copy:focus-visible,.nav a:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.ex{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.4fr);gap:16px;margin:16px 0 8px;align-items:start}
+.runs{display:grid;gap:12px}
+.run{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);border:1px solid var(--rule);border-radius:12px;overflow:hidden}
+.board{background:var(--term);color:var(--term-ink);padding:12px 0}
+.board .cap{color:#8f9bb0}
+.board pre{padding:0 14px;color:var(--term-ink)}
+.board pre+pre{margin-top:6px}
+.board .at{display:block;font:12.5px Figtree,sans-serif;color:#8f9bb0;padding:6px 14px 0}
+.outcome{padding:12px 0}
+.outcome ul{list-style:none;margin:0;padding:0 14px}
+.outcome li{padding:2px 0 2px 24px;position:relative;font-size:15px;line-height:1.45}
+.outcome li::before{content:"";position:absolute;left:3px;top:.55em;width:9px;height:9px;border-radius:50%;background:var(--c,var(--blue))}
+.outcome li.w{--c:var(--amber)}.outcome li.d{--c:var(--red)}.outcome li.ok{--c:var(--green)}.outcome li.x{--c:var(--red)}.outcome li.sk{--c:var(--rule)}
+.outcome li.sk{color:var(--mute)}
+.v{display:inline-block;margin:8px 14px 0;font-weight:800;font-size:13px;padding:3px 10px;border-radius:20px;color:#fff;background:var(--green)}
+.v.f{background:var(--red)}
+.tl{position:relative;height:46px;margin:6px 14px 2px;border-bottom:2px solid var(--rule)}
+.tl i{position:absolute;bottom:-2px;height:6px;left:0;width:var(--to);background:var(--amber);border-radius:3px}
+.tl b,.tl em{position:absolute;bottom:8px;left:var(--at);transform:translateX(-50%);font:600 12.5px Figtree,sans-serif;white-space:nowrap;font-style:normal}
+.tl b::after,.tl em::after{content:"";position:absolute;left:50%;top:100%;width:2px;height:10px;background:currentColor}
+.tl b{color:var(--mute)}
+.tl em{color:var(--green-t)}
+.tl em.x{color:var(--red)}
+.tl .edge{left:0;transform:none}.tl .edge::after{left:0}
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;list-style:none;margin:18px 0 6px;padding:0;position:relative}
+.flow li{position:relative;padding:34px 16px 0 0}
+.flow li::before{content:"";position:absolute;top:10px;left:0;right:0;height:8px;background:var(--c)}
+.flow li::after{content:"";position:absolute;top:4px;left:0;width:20px;height:20px;border-radius:50%;background:var(--bg);border:4px solid var(--ink)}
+.flow b{display:block;font-size:18px;font-weight:800}
+.flow span{color:var(--mute);font-size:15px}
+.steps{list-style:none;margin:14px 0 0;padding:0;counter-reset:s;columns:2 340px;column-gap:36px}
+.steps li{counter-increment:s;break-inside:avoid;position:relative;padding:0 0 14px 44px}
+.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:800;font-size:14px;display:grid;place-items:center}
+.note{border-left:4px solid var(--blue);background:var(--panel);padding:10px 14px;border-radius:0 10px 10px 0;max-width:80ch;margin:12px 0}
+.note.w{border-color:var(--amber)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:16px;margin-top:14px}
+.card{border:1px solid var(--rule);border-radius:12px;padding:16px}
+.card h3{margin:0 0 6px;font-size:18px}
+.card p{font-size:15.5px}
+.recipe .script-box{margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:800;border-bottom:2px solid var(--ink);padding:8px 10px 6px 0}
+td{border-bottom:1px solid var(--rule);padding:7px 10px 7px 0;vertical-align:top}
+td code{white-space:nowrap}
+.yes{color:var(--green-t);font-weight:800}.no{color:var(--red);font-weight:800}
+.mock{background:var(--term);color:var(--term-ink);border-radius:10px;padding:10px 12px;font:13px/1.5 var(--mono);margin-top:10px;overflow-x:auto;white-space:pre}
+.mock .g{color:#38d68f}.mock .r{color:#ff6b63}.mock .y{color:#ffc94d}
+.faq dt{font-weight:800;margin-top:16px}
+.faq dd{margin:4px 0 0;max-width:75ch}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:1000px){.ex{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:820px){.hero-b{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){.key li{grid-template-columns:minmax(0,1fr);gap:2px}}
+@media(max-width:820px){.top{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.run{grid-template-columns:minmax(0,1fr)}.flow{grid-template-columns:minmax(0,1fr)}.flow li{padding:0 0 18px 34px}.flow li::before{top:0;bottom:0;left:8px;right:auto;width:8px;height:auto}.flow li::after{top:2px}.legend{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.fig .tok{transition:transform .2s}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<div class="top">
+<div>
+<h1>Scripting guide</h1>
+<p class="lede">Automate board checks in COM Board Diff: send commands, wait for exactly the right moment, react to what the board prints, and decide pass or fail. You already know your board's commands. This guide shows how to script them.</p>
+</div>
+<ul class="legend" aria-label="Colour key">
+<li><i class="chip" style="--c:var(--blue)"></i><div><b>Send</b><span>commands, @send, @ctrl, @log</span></div></li>
+<li><i class="chip" style="--c:var(--amber)"></i><div><b>Wait</b><span>@wait, @until, @idle, @timeout</span></div></li>
+<li><i class="chip" style="--c:var(--red)"></i><div><b>Decide and loop</b><span>@if, @else, @repeat, @fail</span></div></li>
+<li><i class="chip" style="--c:var(--green)"></i><div><b>Check</b><span>@expect, @nocompare</span></div></li>
+</ul>
+</div>
+<div class="hero">
+<div class="fig" id="map" role="img" aria-label="The script below drawn as a metro line: version, a junction that runs run_pipeline for v2 firmware or stops with a failure, a status loop that repeats until READY, then PASS."><svg></svg></div>
+<div class="hero-b">
+<div class="script-box"><div class="cap">The script this map shows<button class="copy">Copy</button></div><pre class="script">@default until "> "
+@default timeout 5s
+
+version
+@if contains "v2."
+  run_pipeline
+  @until "DONE"
+  @timeout 10m
+@else
+  @fail Unknown firmware
+@end
+
+@repeat 30
+  status
+  @if "READY"
+    @break
+  @end
+  @sleep 1s
+@end
+@if not "READY"
+  @fail Never became ready
+@end</pre></div>
+<div>
+<h3 style="margin-top:4px">Read the map</h3>
+<ul class="key">
+<li><code>version</code><span>A station: one command. It is sent, then the script waits for the <code>&gt; </code> prompt (set once by <code>@default</code>).</span></li>
+<li><code>@if "v2."</code><span>A junction. Firmware 2.x carries straight on; anything else branches off to <code>@fail</code> and the run ends there.</span></li>
+<li><code>run_pipeline</code><span>A heavy job: the script waits up to 10 minutes for <code>DONE</code>, and moves on the moment it appears.</span></li>
+<li><code>status ×30</code><span>A loop line. It asks for the status every second, up to 30 times, and leaves as soon as it sees <code>READY</code>.</span></li>
+<li><code>@if not READY</code><span>If the loop ran out of tries, branch off to <code>@fail</code>.</span></li>
+<li><code>PASS</code><span>The end of the line: every check held.</span></li>
+</ul>
+</div>
+</div>
+</div>
+</div>
+</header>
+
+<nav class="nav" aria-label="Sections"><div class="scroll">
+<a href="#start">Start</a><a href="#waiting">Waiting</a><a href="#deciding">Deciding</a><a href="#checks">Pass or fail</a><a href="#loops">Loops</a><a href="#tools">More tools</a><a href="#recipes">Recipes</a><a href="#practise">Practise</a><a href="#trouble">Troubleshooting</a><a href="#reference">Reference</a>
+</div></nav>
+
+<main>
+<section class="band" id="start"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--ink)"></i><h2>How a script runs</h2></div>
+<p>A script is plain text: <b>one board command per line</b>. Lines that start with <code>@</code> are instructions for the app, not for the board. The app goes down the script one line at a time, and every command goes through the same four stops.</p>
+<ol class="flow">
+<li style="--c:var(--blue)"><b>Send</b><span>The command goes to the board, followed by Enter.</span></li>
+<li style="--c:var(--amber)"><b>Wait</b><span>Everything the board prints is collected until the command counts as finished.</span></li>
+<li style="--c:var(--red)"><b>Decide</b><span><code>@if</code> lines look at that output and pick which lines run next.</span></li>
+<li style="--c:var(--green)"><b>Check</b><span>The output is compared with your Known-Good board and your own <code>@expect</code> rules.</span></li>
+</ol>
+<div class="note">The output that <code>@if</code> and <code>@expect</code> look at belongs to <b>the most recent command only</b>: everything it printed from the moment it was sent until it finished. Most boards echo the command back, so the output usually starts with the command itself.</div>
+
+<h3>Your first script in nine steps</h3>
+<ol class="steps">
+<li><b>Connect.</b> Pick the COM port and baud rate in the top bar, then click <b>Connect</b>.</li>
+<li><b>Create a workflow.</b> Click <b>+ New</b> in the Workflow bar and give it a name.</li>
+<li><b>Open the editor.</b> Click <b>Script Editor…</b> in the Steps panel.</li>
+<li><b>Write commands</b>, one per line, or pick a task in the <b>Snippets</b> tab and click <b>Insert at Cursor</b>.</li>
+<li><b>Check it.</b> <b>✓ Check Script</b> (Ctrl+Enter) shows a green bar, or the exact line that is wrong.</li>
+<li><b>Rehearse it.</b> <b>▶ Dry Run…</b> lets you play the board and watch the script react. No hardware needed.</li>
+<li><b>Apply and Save.</b> Click <b>Apply Script</b>, then <b>Save</b>.</li>
+<li><b>Capture the baseline.</b> Connect the known-good board and click <b>▶ Run on Good</b>. Every command's output is stored as expected output.</li>
+<li><b>Test a board.</b> Connect the board under test and click <b>▶ Run Test (DUT)</b>. Each step shows PASS, FAIL or SKIP. <b>Run Trace…</b> shows what happened and when.</li>
+</ol>
+<p>Prefer typing commands by hand? Click <b>● Record</b> on the Known-Good pane, type your commands, click <b>■ Stop</b>, then <b>Save Recorded…</b>. You can add waits and decisions in the Script Editor afterwards.</p>
+</div></section>
+
+<section class="band" id="waiting"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--amber)"></i><h2>Waiting for the board</h2></div>
+<p>Wait lines go <b>directly below the command</b> they belong to. Without one, a command waits a fixed 500 ms: too short and the output is cut off, too long and the script crawls. The examples below show exactly when each kind of wait finishes.</p>
+
+<h3><code>@wait</code>: a fixed pause</h3>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">reset_counters
+@wait 1000</pre></div>
+<div class="runs">
+<div class="run" data-sent='["reset_counters"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="reset_counters" data-at="300">counters cleared</pre><span class="at">after 0.3 s</span></div>
+<div class="outcome"><div class="cap">What happens</div>
+<div class="tl" aria-hidden="true"><i style="--to:100%"></i><b style="--at:30%">reply</b><em style="--at:96%">done 1 s</em></div>
+<ul><li class="w">The reply arrives at 0.3 s, but the step always waits the full 1 s.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<h3><code>@until</code>: finish when the text appears</h3>
+<p>The fastest and most reliable wait. Most boards end every reply with a prompt like <code>&gt; </code> or <code>$ </code>, and waiting for it means "the board is done".</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">version
+@until "> "</pre></div>
+<div class="runs">
+<div class="run" data-sent='["version"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="version" data-at="120">version
+FW v2.1.0
+> </pre><span class="at">after 0.12 s</span></div>
+<div class="outcome"><div class="cap">What happens</div>
+<div class="tl" aria-hidden="true"><i style="--to:27%"></i><b style="--at:12%">prompt</b><em style="--at:34%">done 0.27 s</em></div>
+<ul><li class="w">The prompt <code>&gt; </code> appears at 0.12 s.</li><li class="w">The app listens for 150 ms more so nothing trailing leaks into the next step, then moves on.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<p>To wait for whichever of several texts comes first, join them with <code>or</code>. <code>@timeout</code> sets the longest wait; the default is 10 s.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">selftest
+@until "PASS" or "FAIL"
+@timeout 30s
+@expect "PASS"</pre></div>
+<div class="runs">
+<div class="run" data-sent='["selftest"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="selftest" data-at="4000">RAM ok
+FLASH ok
+PASS
+> </pre><span class="at">after 4 s</span></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="w">Finishes at about 4.15 s, as soon as <code>PASS</code> appears.</li><li class="ok"><code>@expect "PASS"</code> holds.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["selftest"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="selftest" data-at="2500">RAM ok
+FAIL: fan stalled
+> </pre><span class="at">after 2.5 s</span></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="w">Finishes at about 2.65 s on <code>FAIL</code>. No need to wait 30 s.</li><li class="x"><code>@expect "PASS"</code> fails, so the step fails.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+
+<h3><code>@idle</code>: finish when the board goes quiet</h3>
+<p>For commands that print an unknown amount of text with no "I'm done" line. The step ends once nothing has arrived for the given time.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">dump_registers
+@idle 500
+@timeout 60s</pre></div>
+<div class="runs">
+<div class="run" data-sent='["dump_registers"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="dump_registers" data-at="100,400,700,1000,1300,1600">R0=0x0000
+R1=0x00ff
+R2=0x1a2b
+R3=0x0004
+R4=0x8000
+R5=0x0001</pre><span class="at">one line every 0.3 s, from 0.1 s to 1.6 s</span></div>
+<div class="outcome"><div class="cap">What happens</div>
+<div class="tl" aria-hidden="true"><i style="--to:70%"></i><b class="edge" style="--at:3%">first line</b><b style="--at:53%">last</b><em style="--at:72%">done 2.1 s</em></div>
+<ul><li class="w">Each new line restarts the 500 ms quiet timer.</li><li class="w">After the last line at 1.6 s, the board is quiet until 2.1 s, so the step ends.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+<div class="note w">Quiet time counts from the last character received, or from the moment the command was sent if nothing has arrived yet. If your board thinks silently for several seconds before printing, <code>@idle</code> would end too soon. Use <code>@until</code> with its last line instead.</div>
+
+<h3><code>@timeout</code> and <code>@on_timeout</code>: when the text never comes</h3>
+<p>Durations are milliseconds, or add <code>s</code> or <code>m</code>: <code>1500</code>, <code>2s</code>, <code>10m</code>. By default a timeout fails the step and the script carries on.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">flash_write
+@until "Write OK"
+@timeout 5s</pre></div>
+<div class="runs">
+<div class="run" data-sent='["flash_write"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="flash_write" data-at="200">Writing block 1/4...</pre><span class="at">then nothing</span></div>
+<div class="outcome"><div class="cap">What happens</div>
+<div class="tl" aria-hidden="true"><i style="--to:100%"></i><b class="edge" style="--at:4%">reply</b><em class="x" style="--at:92%">timeout 5 s</em></div>
+<ul><li class="x">"Write OK" never appears. After 5 s: <i>Timed out after 5000 ms waiting for "Write OK"</i>.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+
+<p>To handle a timeout yourself, use <code>@on_timeout continue</code> and react with <code>@if timeout</code>.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">long_task
+@until "finished"
+@timeout 30s
+@on_timeout continue
+@if timeout
+  @ctrl c
+  @log long_task hung, interrupted it
+@end</pre></div>
+<div class="runs">
+<div class="run" data-sent='["long_task","\u0003"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="long_task" data-at="100">working...</pre><span class="at">then nothing</span></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="w">Times out at 30 s. With <code>continue</code> that is not a failure.</li><li class="d"><code>@if timeout</code> is true, so the script sends Ctrl+C and logs a note.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<table class="stack">
+<thead><tr><th>Line</th><th>When time runs out</th></tr></thead>
+<tbody>
+<tr><td><code>@on_timeout fail</code></td><td>The step fails and the script continues. This is the default.</td></tr>
+<tr><td><code>@on_timeout continue</code></td><td>Not a failure. Check for it with <code>@if timeout</code>.</td></tr>
+<tr><td><code>@on_timeout stop</code></td><td>The step fails and the whole run stops right away.</td></tr>
+</tbody></table>
+
+<h3><code>@default</code>: say it once</h3>
+<p>Set a wait for every command <b>below</b> the <code>@default</code> line. A command's own <code>@wait</code>, <code>@until</code> or <code>@idle</code> replaces the default wait; its own <code>@timeout</code> replaces the default timeout.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">@default until "> "
+@default timeout 5s
+
+version
+status
+selftest
+@timeout 2m</pre></div>
+<div class="runs">
+<div class="run" data-sent='["version","status","selftest"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="version">FW v2.1.0
+> </pre><pre class="reply" data-cmd="status">state=IDLE
+> </pre><pre class="reply" data-cmd="selftest" data-at="45000">ALL PASS
+> </pre><span class="at">selftest replies after 45 s</span></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="w"><code>version</code> and <code>status</code> each finish on their prompt, capped at 5 s.</li><li class="w"><code>selftest</code> keeps the default <code>until</code> but has its own 2-minute limit, so 45 s is fine.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<h3>Which wait should I use?</h3>
+<table class="stack">
+<thead><tr><th>The board…</th><th>Use</th></tr></thead>
+<tbody>
+<tr><td>prints a prompt such as <code>&gt; </code> when it's ready</td><td><code>@until "> "</code>, or <code>@default until "> "</code> once</td></tr>
+<tr><td>runs a long job that ends with a final line</td><td><code>@until "DONE"</code> with a big <code>@timeout</code></td></tr>
+<tr><td>can end in success or failure</td><td><code>@until "PASS" or "FAIL"</code>, then <code>@if</code> or <code>@expect</code></td></tr>
+<tr><td>prints a lot, steadily, with no end marker</td><td><code>@idle 500</code> with <code>@timeout</code></td></tr>
+<tr><td>needs a pause and prints nothing</td><td><code>@wait 2000</code>, or <code>@sleep 2000</code> between commands</td></tr>
+<tr><td>streams forever (a live log)</td><td><code>@wait 5000</code> to capture 5 s of it</td></tr>
+</tbody></table>
+</div></section>
+
+<section class="band" id="deciding"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--red)"></i><h2>Reacting to output</h2></div>
+<p><code>@if</code> looks at the output of the most recent command. If the condition is true, the lines below it run. Otherwise the app tries each <code>@elif</code>, then <code>@else</code>. Exactly one branch runs (or none, without <code>@else</code>), and <code>@end</code> closes the block. Commands in branches that didn't run are <b>skipped</b>, which is not a failure. Indentation is optional but makes blocks easy to read.</p>
+
+<h3><code>@if</code> / <code>@else</code></h3>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">status
+@until "> "
+@if contains "ERROR"
+  @log Board reported an error, resetting
+  reset
+  @until "> "
+@else
+  @log Board OK
+@end</pre></div>
+<div class="runs">
+<div class="run" data-sent='["status","reset"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="status">ERROR: overtemp
+> </pre><pre class="reply" data-cmd="reset">reset done
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d"><code>contains "ERROR"</code> is true.</li><li>Logs the note and sends <code>reset</code>.</li><li class="sk">The <code>@else</code> branch is skipped.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["status"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="status">state=OK
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d"><code>contains "ERROR"</code> is false.</li><li>The <code>@else</code> branch logs "Board OK".</li><li class="sk"><code>reset</code> is skipped (SKIP).</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<h3><code>@elif</code>: more than two choices</h3>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">version
+@until "> "
+@if contains "v2."
+  selftest --full
+  @until "> "
+@elif contains "v1."
+  selftest
+  @until "> "
+@else
+  @fail Unknown firmware version
+@end</pre></div>
+<div class="runs">
+<div class="run" data-sent='["version","selftest --full"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="version">FW v2.4.1
+> </pre><pre class="reply" data-cmd="selftest --full" data-at="8000">full selftest: 42/42 ok
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">The first branch matches and runs <code>selftest --full</code>.</li><li class="sk"><code>selftest</code> is skipped.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["version","selftest"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="version">FW v1.9.0
+> </pre><pre class="reply" data-cmd="selftest" data-at="3000">selftest: 12/12 ok
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d"><code>v2.</code> doesn't match; <code>v1.</code> does.</li><li>Runs <code>selftest</code>.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["version"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="version">FW v0.7.3
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">No condition matches, so <code>@else</code> runs.</li><li class="x"><code>@fail</code> marks the run failed and stops it.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+
+<h3>Conditions</h3>
+<p>Every row below was checked against the real condition engine. Text matching is <b>case-sensitive</b>. Quote text with <code>"double"</code> or <code>'single'</code> quotes; inside double quotes, write <code>\"</code> for a quote character.</p>
+<table class="stack conds">
+<thead><tr><th>Condition</th><th>True when the output…</th><th>Example output</th><th>Result</th></tr></thead>
+<tbody>
+<tr data-cond='"OK"' data-out="link OK" data-want="true"><td><code>"OK"</code></td><td>contains the text</td><td><code>link OK</code></td><td class="yes">true</td></tr>
+<tr data-cond='contains "OK"' data-out="link ok" data-want="false"><td><code>contains "OK"</code></td><td>the same, spelled out</td><td><code>link ok</code></td><td class="no">false (case)</td></tr>
+<tr data-cond='not "ERROR"' data-out="ERROR: fan" data-want="false"><td><code>not "ERROR"</code></td><td>does not contain it</td><td><code>ERROR: fan</code></td><td class="no">false</td></tr>
+<tr data-cond='regex "v[0-9]+\.[0-9]+"' data-out="FW v2.14" data-want="true"><td><code>regex "v[0-9]+\.[0-9]+"</code></td><td>matches a pattern</td><td><code>FW v2.14</code></td><td class="yes">true</td></tr>
+<tr data-cond='regex "(?i)error"' data-out="Error 42" data-want="true"><td><code>regex "(?i)error"</code></td><td>matches, ignoring case</td><td><code>Error 42</code></td><td class="yes">true</td></tr>
+<tr data-cond='value "T=([0-9.]+)" > 50' data-out="T=41.5" data-want="false"><td><code>value "T=([0-9.]+)" &gt; 50</code></td><td>has a number above 50 after <code>T=</code></td><td><code>T=41.5</code></td><td class="no">false</td></tr>
+<tr data-cond="empty" data-out="" data-want="true"><td><code>empty</code></td><td>is blank</td><td><i>nothing</i></td><td class="yes">true</td></tr>
+<tr><td><code>timeout</code></td><td>came from a command that hit its timeout</td><td><i>any</i></td><td>depends</td></tr>
+<tr data-cond='"PASS" and not "WARN"' data-out="PASS (WARN: slow)" data-want="false"><td><code>"PASS" and not "WARN"</code></td><td>meets every check</td><td><code>PASS (WARN: slow)</code></td><td class="no">false</td></tr>
+<tr data-cond='"ERROR" or "FAULT"' data-out="FAULT 3" data-want="true"><td><code>"ERROR" or "FAULT"</code></td><td>meets at least one check</td><td><code>FAULT 3</code></td><td class="yes">true</td></tr>
+</tbody></table>
+<p style="margin-top:12px">Chain any number of checks with <code>and</code>, or with <code>or</code>, but not both on one line. For mixed logic, put one <code>@if</code> inside another. An unquoted single word works too (<code>@if READY</code>), but quoting is always safe.</p>
+
+<div class="cols">
+<div class="card"><h3>Nested decisions</h3><p>"Link is up, and it's fast."</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">link_status
+@until "> "
+@if "LINK UP"
+  @if "1000Mbps" or "2500Mbps"
+    @log Fast link
+  @else
+    @fail Link is up but slow
+  @end
+@end</pre></div></div>
+<div class="card"><h3>Regular expressions in one minute</h3>
+<table><thead><tr><th>Pattern</th><th>Matches</th></tr></thead><tbody>
+<tr><td><code>[0-9]+</code> or <code>\d+</code></td><td>one or more digits</td></tr>
+<tr><td><code>[0-9.]+</code></td><td>a number like <code>3.30</code></td></tr>
+<tr><td><code>.</code> / <code>\.</code></td><td>any character / a real dot</td></tr>
+<tr><td><code>.*</code></td><td>anything on the same line</td></tr>
+<tr><td><code>^</code> <code>$</code></td><td>start / end of a line</td></tr>
+<tr><td><code>READY|IDLE</code></td><td>either word</td></tr>
+<tr><td><code>(?i)</code> first</td><td>ignore upper/lower case</td></tr>
+<tr><td><code>( … )</code></td><td>the part <code>value</code> reads</td></tr>
+</tbody></table></div>
+</div>
+
+<h3><code>value</code>: check a number, not exact text</h3>
+<p>The number captured by <code>( … )</code> is compared with <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code> <code>==</code> or <code>!=</code>. If the pattern appears several times, the last one counts. If it isn't found, the condition is false.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">read_voltage
+@until "> "
+@nocompare
+@expect value "V=([0-9.]+)" >= 3.2
+@expect value "V=([0-9.]+)" &lt;= 3.4</pre></div>
+<div class="runs">
+<div class="run" data-sent='["read_voltage"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="read_voltage">V=3.31
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="ok">3.31 is between 3.2 and 3.4.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["read_voltage"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="read_voltage">V=3.05
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="x">3.05 is below 3.2, so the first <code>@expect</code> fails.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="checks"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--green)"></i><h2>Pass or fail</h2></div>
+<p>After a test run, every command that ran gets three checks, in this order. The run passes when no step failed and no <code>@fail</code> was reached.</p>
+<ol class="flow">
+<li style="--c:var(--amber)"><b>No timeout</b><span>Unless it uses <code>@on_timeout continue</code>.</span></li>
+<li style="--c:var(--green)"><b>Every @expect holds</b><span>Your own rules. These work without a baseline.</span></li>
+<li style="--c:var(--blue)"><b>Matches Known-Good</b><span>Skipped for <code>@nocompare</code> and for commands with no baseline yet.</span></li>
+<li style="--c:var(--ink)"><b>PASS</b><span>Skipped commands never fail.</span></li>
+</ol>
+
+<h3><code>@expect</code>: your own checks</h3>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">selftest
+@until "> "
+@expect "ALL TESTS PASSED"
+@expect not "ERROR"</pre></div>
+<div class="runs">
+<div class="run" data-sent='["selftest"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="selftest">ALL TESTS PASSED
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="ok">Both checks hold.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["selftest"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="selftest">ALL TESTS PASSED
+ERROR: watchdog reset
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="ok">The first check holds.</li><li class="x"><code>@expect not "ERROR"</code> fails.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+
+<h3><code>@nocompare</code>: output that changes every run</h3>
+<p>Uptime, timestamps, serial numbers and readings never match the Known-Good board exactly. Switch off the comparison for that step and check what matters instead.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">uptime
+@until "> "
+@nocompare
+@expect regex "up [0-9]+ (min|days)"</pre></div>
+<div class="runs">
+<div class="run" data-sent='["uptime"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="uptime">up 12 min
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="sk">The Known-Good board said <code>up 3 days</code>. Not compared.</li><li class="ok">The pattern matches <code>up 12 min</code>.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<h3><code>@fail</code> and <code>@stop</code></h3>
+<p><code>@fail message</code> marks the run failed and stops it. <code>@stop</code> ends the run early <b>without</b> failing; whatever didn't run is skipped.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">wifi status
+@until "> "
+@if contains "not present"
+  @log No Wi-Fi module, skipping Wi-Fi tests
+  @stop
+@end
+wifi scan
+@until "> "
+@timeout 20s</pre></div>
+<div class="runs">
+<div class="run" data-sent='["wifi status"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="wifi status">Wi-Fi: not present
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">The run stops after the log message.</li><li class="sk"><code>wifi scan</code> is skipped. That isn't a failure.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["wifi status","wifi scan"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="wifi status">Wi-Fi: ready
+> </pre><pre class="reply" data-cmd="wifi scan" data-at="3000">3 networks found
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">The condition is false, so the script continues.</li><li>Runs <code>wifi scan</code>.</li></ul><span class="v">PASS</span></div>
+</div>
+</div>
+</div>
+
+<h3>Baselines with branches</h3>
+<div class="cols">
+<div class="card"><h3>Run on Good</h3><p>Stores the output of every command that <b>ran</b>. Commands skipped on the Known-Good board keep whatever baseline they had before. Run it again, taking the other branch, to capture both.</p></div>
+<div class="card"><h3>No baseline yet</h3><p>A command with no baseline (new, edited, or never run on Good) is <b>not compared</b>; its timeout and <code>@expect</code> checks still apply. The Steps table shows "—" in its Baseline column.</p></div>
+<div class="card"><h3>Steps that run many times</h3><p>Inside a <code>@repeat</code>, the <b>last</b> run of a step is the one that counts.</p></div>
+</div>
+</div></section>
+
+<section class="band" id="loops"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--red)"></i><h2>Loops and retries</h2></div>
+<p><code>@repeat N</code> runs the lines up to its <code>@end</code> N times. <code>@break</code> leaves the loop early, usually from inside an <code>@if</code>. After the loop, the output is still the output of the last command, so a final <code>@if</code> can tell why the loop ended.</p>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">@repeat 5
+  status
+  @until "> "
+  @nocompare
+  @if contains "READY"
+    @break
+  @end
+  @sleep 1s
+@end
+@if not contains "READY"
+  @fail Board never became ready
+@end
+start_test
+@until "> "</pre></div>
+<div class="runs">
+<div class="run" data-sent='["status","status","status","start_test"]' data-verdict="pass">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="status" data-n="0">state=BUSY
+> </pre><pre class="reply" data-cmd="status" data-n="1">state=BUSY
+> </pre><pre class="reply" data-cmd="status" data-n="2">state=READY
+> </pre><pre class="reply" data-cmd="start_test">started
+> </pre></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">Tries 1 and 2: BUSY, so it waits 1 s and loops.</li><li class="d">Try 3: READY, so <code>@break</code> leaves the loop.</li><li class="sk">The final <code>@if</code> is false, so no failure.</li><li>Runs <code>start_test</code>.</li></ul><span class="v">PASS</span></div>
+</div>
+<div class="run" data-sent='["status","status","status","status","status"]' data-verdict="fail">
+<div class="board"><div class="cap">Board says</div><pre class="reply" data-cmd="status">state=BUSY
+> </pre><span class="at">every time</span></div>
+<div class="outcome"><div class="cap">What happens</div><ul><li class="d">All 5 tries say BUSY, so the loop runs out.</li><li class="x"><code>@if not contains "READY"</code> runs <code>@fail</code>.</li><li class="sk"><code>start_test</code> is skipped.</li></ul><span class="v f">FAIL</span></div>
+</div>
+</div>
+</div>
+<p>Loops can be nested; <code>@break</code> leaves the innermost one. The count can be anything from 0 to 100000. Add <code>@nocompare</code> to commands inside loops, since their output usually changes from run to run.</p>
+</div></section>
+
+<section class="band" id="tools"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--blue)"></i><h2>More tools</h2></div>
+<div class="ex">
+<div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script"># Comments describe the next step
+@send "#debug on"
+@until "> "
+tail_log
+@wait 3s
+@ctrl c
+@until "> "
+@sleep 2s
+@log Debug log captured
+@send ""</pre></div>
+<table class="stack">
+<thead><tr><th>Line</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code># text</code></td><td>A comment. It shows as the note of the next step. A <code>#</code> after a command is not a comment.</td></tr>
+<tr><td><code>@send "text"</code></td><td>Sends text exactly as written. Use it for commands that start with <code>@</code> or <code>#</code>, or that need leading spaces.</td></tr>
+<tr><td><code>@send ""</code></td><td>Presses Enter only.</td></tr>
+<tr><td><code>@ctrl c</code></td><td>Sends Ctrl+C, with no Enter. Any letter works: <code>@ctrl d</code>, <code>@ctrl z</code>.</td></tr>
+<tr><td><code>@sleep 2s</code></td><td>Pauses without sending anything. Output that arrives meanwhile is logged but can't be checked.</td></tr>
+<tr><td><code>@log text</code></td><td>Writes a note to the run trace, and shows it in the Workflow bar while the script runs.</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="band" id="recipes"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--ink)"></i><h2>Recipes</h2></div>
+<p>Copy one, then change the commands and texts to match your board. The Script Editor's <b>Snippets</b> tab has many of these ready to insert.</p>
+<div class="cols">
+<div class="card recipe"><h3>Long-running pipeline</h3><p>Waits up to 20 minutes and stops the run if it never ends.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">run_pipeline --input big.bin
+@until "PIPELINE DONE" or "PIPELINE FAILED"
+@timeout 20m
+@on_timeout stop
+@expect "PIPELINE DONE"</pre></div></div>
+<div class="card recipe"><h3>Reboot and wait for boot</h3><p>Continues once the login prompt appears.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">reboot
+@until "login:"
+@timeout 60s
+@on_timeout stop
+@nocompare</pre></div></div>
+<div class="card recipe"><h3>Retry a flaky command</h3><p>Up to 3 tries, then fail.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">@repeat 3
+  link_check
+  @until "> "
+  @nocompare
+  @if contains "LINK OK"
+    @break
+  @end
+  @sleep 1s
+@end
+@if not contains "LINK OK"
+  @fail Link never came up
+@end</pre></div></div>
+<div class="card recipe"><h3>Recover from an error</h3><p>After <code>@end</code>, the output comes from whichever <code>start_service</code> ran last.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">start_service
+@until "> "
+@if contains "already running"
+  stop_service
+  @until "> "
+  start_service
+  @until "> "
+@end
+@if not contains "started"
+  @fail Service did not start
+@end</pre></div></div>
+<div class="card recipe"><h3>Temperature under a limit</h3><p>A number check instead of exact text.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">read_temp
+@until "> "
+@nocompare
+@expect value "Temp: *([0-9.]+)" &lt; 85</pre></div></div>
+<div class="card recipe"><h3>Capture 5 seconds of a live log</h3><p>Stops the stream with Ctrl+C afterwards.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">tail_log
+@wait 5s
+@nocompare
+@ctrl c
+@until "> "
+@timeout 3s</pre></div></div>
+<div class="card recipe"><h3>Branch on any 2.x version</h3><p>A regex instead of exact text.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">version
+@until "> "
+@if regex "v2\.[0-9]+"
+  selftest --full
+  @until "> "
+@else
+  selftest
+  @until "> "
+@end</pre></div></div>
+<div class="card recipe"><h3>Flash, then verify</h3><p>Stops at once if flashing fails.</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">@default until "> "
+flash firmware.bin
+@until "Flash OK" or "Flash FAILED"
+@timeout 5m
+@if contains "FAILED"
+  @fail Flashing failed
+@end
+verify
+@expect "CRC match"</pre></div></div>
+</div>
+</div></section>
+
+<section class="band" id="practise"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--ink)"></i><h2>Practise without a board</h2></div>
+<p>Four tools in the app let you test a script before you go anywhere near hardware.</p>
+<div class="cols">
+<div class="card"><h3>✓ Check Script</h3><p>In the Script Editor, or press Ctrl+Enter. It finds unknown directives, missing <code>@end</code> lines, misspelled conditions and broken regexes, and highlights the line.</p><div class="mock"><span class="r">✗ Line 7: @if is never closed — add an @end line after its block.</span>
+<span class="g">✓ Script OK — 8 commands, 6 smart waits, 1 @if block</span></div></div>
+<div class="card"><h3>Pattern Tester</h3><p>A tab in the Script Editor. Paste real board output, type a condition, and see whether it matches and why. Then insert it as <code>@if</code>, <code>@until</code> or <code>@expect</code>.</p><div class="mock">output:    Temp=41.5C
+condition: value "Temp=([0-9.]+)" > 40
+<span class="g">✓ TRUE — this condition matches the sample</span>
+value "Temp=([0-9.]+)" > 40 → TRUE (value is 41.5)</div></div>
+<div class="card"><h3>▶ Dry Run</h3><p>You play the board. Each time the script sends a command, type what the board would print, or click <b>Board Says Nothing</b>. Timeouts are simulated instantly.</p><div class="mock">Step 3 sent:  run_pipeline
+It waits: until "DONE", timeout 600000 ms.
+Type what the board would print:
+<span class="y">█</span></div></div>
+<div class="card"><h3>Run Trace</h3><p>After any real run, click <b>Run Trace…</b> next to Export Report. Every wait, branch, loop and check, with times. It is also added to exported reports.</p><div class="mock">[   0.000s] ▶ step 1: send `version` (until "> ", timeout 10000 ms)
+[   0.212s]   <span class="g">✓ step 1 finished: matched "> " after 212 ms</span>
+[   0.212s]     output: 'FW v2.1 ⏎ >'
+[   0.212s] @if contains "v2." → <span class="g">TRUE, running this branch</span></div></div>
+</div>
+</div></section>
+
+<section class="band" id="trouble"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--red)"></i><h2>Troubleshooting</h2></div>
+<dl class="faq">
+<dt><code>@until</code> finishes instantly, or <code>@if</code> is always true</dt>
+<dd>The board echoes your command, so the echo is part of the output: <code>status</code> with <code>@until "status"</code> matches at once. Wait for something only the reply contains, such as the prompt or a result word. The Run Trace shows the exact output.</dd>
+<dt><code>@until</code> always times out</dt>
+<dd>Paste the real output into the Pattern Tester. The usual causes are upper/lower case, a missing or extra space (<code>">"</code> vs <code>"> "</code>), or a timeout that is too short for a slow command.</dd>
+<dt>One step's output ends up in the next step</dt>
+<dd>The first command finished too early. Use <code>@until</code> with the board's last line or prompt, or add <code>@idle 300</code>.</dd>
+<dt>A step fails only because of a timestamp or counter</dt>
+<dd>Tick <b>Ignore timestamps</b> in the diff bar, or use <code>@nocompare</code> with an <code>@expect</code> for the part that matters.</dd>
+<dt>"@until must come right after a command"</dt>
+<dd>Wait and check lines change the command directly above them, so they can't follow <code>@if</code>, <code>@end</code> and similar lines. Use <code>@default</code> for many commands, or <code>@sleep</code> to pause.</dd>
+<dt>"@wait cannot be combined with @until/@idle"</dt>
+<dd>Pick one way to wait. To limit <code>@until</code>, use <code>@timeout</code>.</dd>
+<dt>"Mixing 'and' with 'or' … is not supported"</dt>
+<dd>Put one <code>@if</code> inside another; see Nested decisions.</dd>
+<dt>"@if is never closed"</dt>
+<dd>Every <code>@if</code> and <code>@repeat</code> needs its own <code>@end</code>. Indenting blocks makes a missing one easy to spot.</dd>
+<dt>Can a script store a value and use it in a later command?</dt>
+<dd>Not at the moment. Scripts wait, branch, loop and check. Use <code>value</code> to compare numbers.</dd>
+<dt>Can I edit in the Steps table instead?</dt>
+<dd>Yes. The Cmd box also takes one-line instructions such as <code>@sleep 1000</code> or <code>@if "OK"</code>. Wait and check options need the Script Editor. After table edits, the editor rebuilds the script text from the steps, writing <code>@default</code> settings out on each command.</dd>
+<dt>A colleague's app sends strange empty commands</dt>
+<dd>Workflows that contain <code>@if</code>, <code>@repeat</code> or other control lines need this version of COM Board Diff or newer.</dd>
+</dl>
+</div></section>
+
+<section class="band" id="reference"><div class="wrap">
+<div class="sec-h"><i class="chip" style="--c:var(--ink)"></i><h2>Reference</h2></div>
+<h3 style="margin-top:8px">Directives</h3>
+<table class="stack">
+<thead><tr><th>Line</th><th>Goes</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>@wait &lt;ms&gt;</code></td><td>under a command</td><td>Fixed wait. The default is 500 ms.</td></tr>
+<tr><td><code>@until &lt;condition&gt;</code></td><td>under a command</td><td>Finish when the output matches.</td></tr>
+<tr><td><code>@idle &lt;ms&gt;</code></td><td>under a command</td><td>Finish when there's no output for this long.</td></tr>
+<tr><td><code>@timeout &lt;ms&gt;</code></td><td>under a command</td><td>Limit for <code>@until</code> / <code>@idle</code>. The default is 10 s.</td></tr>
+<tr><td><code>@on_timeout fail|continue|stop</code></td><td>under a command</td><td>What a timeout means. The default is fail.</td></tr>
+<tr><td><code>@expect &lt;condition&gt;</code></td><td>under a command</td><td>The step fails unless the condition holds.</td></tr>
+<tr><td><code>@nocompare</code></td><td>under a command</td><td>Don't compare with Known-Good.</td></tr>
+<tr><td><code>@if</code> / <code>@elif &lt;condition&gt;</code></td><td>anywhere</td><td>A conditional branch.</td></tr>
+<tr><td><code>@else</code></td><td>inside <code>@if</code></td><td>Runs when nothing above matched.</td></tr>
+<tr><td><code>@end</code></td><td>anywhere</td><td>Closes <code>@if</code> or <code>@repeat</code>.</td></tr>
+<tr><td><code>@repeat &lt;n&gt;</code></td><td>anywhere</td><td>Loop n times, up to <code>@end</code>.</td></tr>
+<tr><td><code>@break</code></td><td>inside <code>@repeat</code></td><td>Leave the innermost loop.</td></tr>
+<tr><td><code>@sleep &lt;ms&gt;</code></td><td>anywhere</td><td>Pause without sending.</td></tr>
+<tr><td><code>@log &lt;text&gt;</code></td><td>anywhere</td><td>A note in the run trace.</td></tr>
+<tr><td><code>@fail &lt;text&gt;</code></td><td>anywhere</td><td>Fail the run and stop.</td></tr>
+<tr><td><code>@stop</code></td><td>anywhere</td><td>End early. Not a failure.</td></tr>
+<tr><td><code>@send &lt;text&gt;</code></td><td>anywhere</td><td>Send text exactly as written.</td></tr>
+<tr><td><code>@ctrl &lt;letter&gt;</code></td><td>anywhere</td><td>Send Ctrl+letter, with no Enter.</td></tr>
+<tr><td><code>@default &lt;setting&gt; &lt;value&gt;</code></td><td>anywhere</td><td>For the commands below: wait, until, idle, timeout, on_timeout, compare. Use <code>off</code> to clear until or idle.</td></tr>
+</tbody></table>
+<div class="cols">
+<div class="card"><h3>Condition forms</h3><table><tbody>
+<tr><td><code>"text"</code></td><td>contains (case-sensitive)</td></tr>
+<tr><td><code>regex "p"</code></td><td>pattern, multi-line</td></tr>
+<tr><td><code>value "p" &gt; n</code></td><td>last number captured vs n</td></tr>
+<tr><td><code>timeout</code> / <code>empty</code></td><td>last command's status</td></tr>
+<tr><td><code>not</code> · <code>and</code> · <code>or</code></td><td>combine; don't mix and/or</td></tr>
+</tbody></table><p style="margin-top:8px;font-size:15px"><code>@until</code> accepts text, regex and value, but not timeout or empty.</p></div>
+<div class="card"><h3>Limits and defaults</h3><table><tbody>
+<tr><td>Wait per command</td><td>500 ms</td></tr>
+<tr><td><code>@until</code> / <code>@idle</code> timeout</td><td>10 s</td></tr>
+<tr><td>Quiet time after a match</td><td>150 ms (max 2 s)</td></tr>
+<tr><td>Longest duration</td><td>24 h</td></tr>
+<tr><td><code>@repeat</code> count</td><td>0 – 100000</td></tr>
+<tr><td>Durations</td><td><code>1500</code> <code>2s</code> <code>1.5s</code> <code>10m</code></td></tr>
+</tbody></table></div>
+</div>
+</div></section>
+</main>
+
+<footer class="band"><div class="wrap">COM Board Diff scripting guide. In the app, open it with <b>? Scripting Guide</b> or <b>? Guide</b> in the Script Editor.</div></footer>
+
+<script>
+{
+const fam={wait:'wait',until:'wait',idle:'wait',timeout:'wait',on_timeout:'wait',default:'wait',sleep:'wait',if:'dec',elif:'dec',else:'dec',end:'dec',endif:'dec',endrepeat:'dec',repeat:'dec',break:'dec',stop:'dec',fail:'dec',expect:'chk',nocompare:'chk',compare:'chk',send:'send',ctrl:'send',log:'send',echo:'send'};
+const kw=/^(and|or|not|contains|regex|matches|value|timeout|empty)$/i;
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const rest=t=>t.split(/("(?:\\"|[^"])*"|'(?:\\'|[^'])*')/).map((p,i)=>i%2?`<span class="s">${esc(p)}</span>`:esc(p).split(/(\s+)/).map(w=>kw.test(w)?`<span class="k">${w}</span>`:w).join('')).join('');
+for(const pre of document.querySelectorAll('pre.script')){
+  pre.dataset.src=pre.textContent;
+  pre.innerHTML=pre.textContent.split('\n').map(line=>{
+    const t=line.trim();
+    if(!t)return '<span class="ln"> </span>';
+    if(t.startsWith('#'))return `<span class="ln f-com">${esc(line)}</span>`;
+    const m=line.match(/^(\s*)@([A-Za-z_]+)(.*)$/);
+    if(!m)return `<span class="ln f-send">${esc(line)}</span>`;
+    const f=fam[m[2].toLowerCase()]||'send';
+    return `<span class="ln f-${f}">${m[1]}<span class="d-${f}">@${esc(m[2])}</span>${rest(m[3])}</span>`;
+  }).join('');
+}
+for(const b of document.querySelectorAll('.copy')){
+  b.addEventListener('click',async()=>{
+    const pre=b.closest('.script-box').querySelector('pre');
+    const text=pre.dataset.src||pre.textContent;
+    let ok=false;
+    try{await navigator.clipboard.writeText(text);ok=true}catch(e){
+      const r=document.createRange();r.selectNodeContents(pre);const s=getSelection();s.removeAllRanges();s.addRange(r);
+      try{ok=document.execCommand('copy')}catch(e2){}
+    }
+    b.textContent=ok?'Copied':'Selected, press Ctrl+C';
+    setTimeout(()=>{b.textContent='Copy'},1600);
+  });
+}
+const box=document.getElementById('map'),svg=box.querySelector('svg');
+const draw=()=>{
+  const W=box.clientWidth,H0=box.clientHeight,wide=W>=820;
+  const cs=getComputedStyle(document.documentElement);
+  const col=n=>cs.getPropertyValue(n).trim()||'#000';
+  let L,P,H;
+  if(wide){box.style.minHeight='';const m=70;L=W-2*m;H=Math.max(H0,300);const y0=H*0.5;P=(a,c)=>[m+a,y0+c]}
+  else{L=470;H=L+90;box.style.minHeight=H+'px';const x0=56;P=(a,c)=>[x0+c,40+a]}
+  const at=f=>wide?f*L:f;
+  const S=wide?[0,.2,.43,.64,.82,1].map(at):[0,90,180,290,380,470];
+  const [sV,sJ1,sRun,sStat,sJ2,sEnd]=S,d=wide?56:40,run=wide?60:0,r=wide?26:20;
+  const pt=(a,c)=>P(a,c).join(',');
+  const line=(pts,stroke,w)=>`<polyline points="${pts.map(p=>pt(...p)).join(' ')}" fill="none" stroke="${stroke}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const dot=(a,c,stroke,rad=8)=>{const[x,y]=P(a,c);return `<circle cx="${x}" cy="${y}" r="${rad}" fill="${col('--bg')}" stroke="${stroke}" stroke-width="4"/>`};
+  const bar=(a,c,stroke)=>{const h=12;const p1=wide?P(a,c-h):P(a-h+h,c-h),p2=wide?P(a,c+h):P(a,c+h);return wide?`<line x1="${p1[0]}" y1="${p1[1]}" x2="${p2[0]}" y2="${p2[1]}" stroke="${stroke}" stroke-width="7" stroke-linecap="round"/>`:`<line x1="${P(a,c)[0]-h}" y1="${P(a,c)[1]}" x2="${P(a,c)[0]+h}" y2="${P(a,c)[1]}" stroke="${stroke}" stroke-width="7" stroke-linecap="round"/>`};
+  const label=(a,c,name,detail,place)=>{
+    let [x,y]=P(a,c),anchor='middle',dy1,dy2;
+    if(!wide){x+=place==='branch'?18:24;anchor='start';dy1=place==='branch'?4:-2;dy2=dy1+17}
+    else if(place==='below'||place==='branch'){dy1=34;dy2=51}
+    else{dy1=place==='ring'?-2*r-28:-30;dy2=dy1+17}
+    return `<text x="${x}" y="${y+dy1}" text-anchor="${anchor}">${name}</text>`+(detail?`<text class="d" x="${x}" y="${y+dy2}" text-anchor="${anchor}">${detail}</text>`:'');
+  };
+  const blue=col('--blue'),red=col('--red'),amber='#ffb400',green=col('--green'),ink=col('--ink');
+  let o='';
+  o+=line([[sJ1,0],[sJ1+d,d],[sJ1+d+run,d]],red,8);
+  o+=line([[sJ2,0],[sJ2+d,d],[sJ2+d+run,d]],red,8);
+  const [cx,cy]=P(sStat,-r);o+=`<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${amber}" stroke-width="7"/>`;
+  o+=line([[sV,0],[sEnd,0]],blue,10);
+  o+=bar(sJ1+d+run,d,red)+bar(sJ2+d+run,d,red);
+  o+=dot(sV,0,ink)+dot(sRun,0,ink)+dot(sStat,0,ink);
+  o+=dot(sJ1,0,red,10)+dot(sJ2,0,red,10);
+  const[ex,ey]=P(sEnd,0);o+=`<circle cx="${ex}" cy="${ey}" r="13" fill="${green}"/><circle cx="${ex}" cy="${ey}" r="5" fill="${col('--bg')}"/>`;
+  o+=label(sV,0,'version','until the "> " prompt','above');
+  o+=label(sJ1,0,'@if "v2."',wide?'else ↓':'','above');
+  o+=label(sRun,0,'run_pipeline','until DONE · up to 10 min','above');
+  o+=label(sStat,0,'status ×30',wide?'repeat until READY, 1 s apart':'repeat until READY','ring');
+  o+=label(sJ2,0,'@if not READY',wide?'↓':'','above');
+  o+=label(sEnd,0,'PASS','every check held','above');
+  o+=label(sJ1+d+run,d,'@fail','unknown firmware','branch');
+  o+=label(sJ2+d+run,d,'@fail','never became ready','branch');
+  svg.setAttribute('viewBox',`0 0 ${W} ${wide?H:box.clientHeight}`);
+  svg.innerHTML=o;
+};
+const ro=new ResizeObserver(draw);ro.observe(box);
+const mq=matchMedia('(prefers-color-scheme: dark)');mq.addEventListener?.('change',draw);
+new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+const links=[...document.querySelectorAll('.nav a')];
+const io=new IntersectionObserver(es=>{for(const e of es){if(e.isIntersecting){links.forEach(a=>a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id))}}},{rootMargin:'-30% 0px -65% 0px'});
+document.querySelectorAll('main section').forEach(s=>io.observe(s));
+}
+</script>
+</body>
+</html>

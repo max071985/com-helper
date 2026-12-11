@@ -22,6 +22,7 @@ python -m PyInstaller `
     --name COMBoardDiff `
     --icon assets\app.ico `
     --add-data "assets\app.ico;assets" `
+    --add-data "docs\scripting-guide.html;docs" `
     --collect-data certifi `
     --hidden-import serial.tools.list_ports_windows `
     --hidden-import serial.win32 `
@@ -36,6 +37,7 @@ Write-Host "Build complete: $($exe.FullName) ($sizeMb MB)"
 $releaseDir = "release\COMBoardDiff"
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 Copy-Item -Path $exe.FullName -Destination "$releaseDir\COMBoardDiff.exe" -Force
+Copy-Item -Path "docs\scripting-guide.html" -Destination "$releaseDir\Scripting Guide.html" -Force
 Compress-Archive -Path $releaseDir -DestinationPath "release\COMBoardDiff.zip" -Force
 
 $zip = Get-Item "release\COMBoardDiff.zip"
