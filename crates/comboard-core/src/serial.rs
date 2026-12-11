@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -16,6 +16,16 @@ pub const BYTESIZES: [u8; 4] = [5, 6, 7, 8];
 /// Labels shown in the UI and the line ending each one sends.
 pub const LINE_ENDINGS: [(&str, &str); 4] = [("CRLF (\\r\\n)", "\r\n"), ("LF (\\n)", "\n"), ("CR (\\r)", "\r"), ("None", "")];
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
+/// How long a write may stall (CTS low, XOFF received) before it is reported as timed out.
+#[cfg(windows)]
+const WRITE_TIMEOUT_MS: u32 = 5_000;
+/// Prefix of the error [`SerialManager::write`] returns for a stalled write; the link stays up.
+pub const WRITE_TIMED_OUT: &str = "Write timed out";
+
+/// Lock a mutex, ignoring poisoning (release builds abort on panic anyway).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Serial connection parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +83,16 @@ fn natural_key(s: &str) -> (String, u64) {
 
 /// Available serial ports, sorted naturally.
 pub fn list_serial_ports() -> Vec<PortInfo> {
+    #[cfg(windows)]
+    let friendly = friendly_names();
     let mut ports: Vec<PortInfo> = serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
         .map(|p| {
+            #[cfg(windows)]
+            if let Some(name) = friendly.get(&p.port_name.to_ascii_uppercase()) {
+                return PortInfo { label: port_label(&p.port_name, name), device: p.port_name };
+            }
             let desc = match &p.port_type {
                 serialport::SerialPortType::UsbPort(info) => info.product.clone().unwrap_or_default(),
                 serialport::SerialPortType::BluetoothPort => "Bluetooth".into(),
@@ -88,6 +104,85 @@ pub fn list_serial_ports() -> Vec<PortInfo> {
     ports.sort_by_key(|p| natural_key(&p.device));
     ports.dedup_by(|a, b| a.device == b.device);
     ports
+}
+
+/// Windows device-manager names ("USB Serial Device (COM3)") keyed by upper-case port name,
+/// like pyserial's `ListPortInfo.description`. Empty when SetupAPI fails.
+#[cfg(windows)]
+fn friendly_names() -> std::collections::HashMap<String, String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DICS_FLAG_GLOBAL, DIGCF_PRESENT, DIREG_DEV, SP_DEVINFO_DATA, SPDRP_FRIENDLYNAME, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
+    };
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegQueryValueExW};
+
+    fn from_utf16(buf: &[u16]) -> String {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..end])
+    }
+
+    let mut out = std::collections::HashMap::new();
+    // GUID_DEVCLASS_PORTS {4d36e978-e325-11ce-bfc1-08002be10318}
+    let ports_class = windows_sys::core::GUID {
+        data1: 0x4d36e978,
+        data2: 0xe325,
+        data3: 0x11ce,
+        data4: [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18],
+    };
+    // SAFETY: plain SetupAPI calls on a device-info set that is destroyed before returning; every
+    // out-pointer references a live local and every buffer length passed matches its buffer.
+    unsafe {
+        let set = SetupDiGetClassDevsW(&ports_class, null(), 0, DIGCF_PRESENT);
+        if set == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut index = 0;
+        loop {
+            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, index, &mut info) == 0 {
+                break;
+            }
+            index += 1;
+
+            // "PortName" under the device's registry key, e.g. "COM3".
+            let key: HKEY = SetupDiOpenDevRegKey(set, &info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+            if key == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut name_buf = [0u16; 256];
+            let mut name_bytes = std::mem::size_of_val(&name_buf) as u32;
+            let name_name: Vec<u16> = "PortName\0".encode_utf16().collect();
+            let ok = RegQueryValueExW(key, name_name.as_ptr(), null(), null_mut(), name_buf.as_mut_ptr().cast(), &mut name_bytes) == 0;
+            RegCloseKey(key);
+            if !ok {
+                continue;
+            }
+            let port = from_utf16(&name_buf);
+            if !port.to_ascii_uppercase().starts_with("COM") {
+                continue;
+            }
+
+            let mut friendly = [0u16; 256];
+            let got = SetupDiGetDeviceRegistryPropertyW(
+                set,
+                &info,
+                SPDRP_FRIENDLYNAME,
+                null_mut(),
+                friendly.as_mut_ptr().cast(),
+                std::mem::size_of_val(&friendly) as u32,
+                null_mut(),
+            ) != 0;
+            let friendly = from_utf16(&friendly);
+            if got && !friendly.is_empty() {
+                out.insert(port.to_ascii_uppercase(), friendly);
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    out
 }
 
 /// Incremental UTF-8 decoding with U+FFFD for bad bytes (like Python's "replace"),
@@ -244,37 +339,78 @@ fn describe_open_error(port: &str, e: &serialport::Error) -> String {
     }
 }
 
-/// Mark / Space parity and 1.5 stop bits, which `serialport` does not expose.
+/// Mirrors pyserial's `_reconfigure_port` on Windows for what `serialport` cannot express:
+/// Mark / Space parity, 1.5 stop bits, DTR asserted, RTS asserted or CTS handshake, and RTS/CTS
+/// plus XON/XOFF together. Also gives writes a long timeout (pyserial blocks) while leaving the
+/// read timeouts alone.
 #[cfg(windows)]
 fn apply_extended_settings(port: &serialport::COMPort, config: &SerialConfig) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Devices::Communication::{DCB, GetCommState, MARKPARITY, ONE5STOPBITS, SPACEPARITY, SetCommState};
-    let parity = match config.parity.as_str() {
-        "Mark" => Some(MARKPARITY),
-        "Space" => Some(SPACEPARITY),
-        _ => None,
+    use windows_sys::Win32::Devices::Communication::{
+        COMMTIMEOUTS, DCB, GetCommState, GetCommTimeouts, MARKPARITY, ONE5STOPBITS, SPACEPARITY, SetCommState, SetCommTimeouts,
     };
-    let one5 = config.stopbits == "1.5";
-    if parity.is_none() && !one5 {
-        return Ok(());
-    }
+    // DCB bitfield layout (winbase.h).
+    const F_PARITY: u32 = 1 << 1;
+    const F_OUTX_CTS_FLOW: u32 = 1 << 2;
+    const F_OUTX_DSR_FLOW: u32 = 1 << 3;
+    const DTR_MASK: u32 = 0b11 << 4;
+    const F_OUT_X: u32 = 1 << 8;
+    const F_IN_X: u32 = 1 << 9;
+    const RTS_MASK: u32 = 0b11 << 12;
+    const DTR_CONTROL_ENABLE: u32 = 1 << 4;
+    const RTS_CONTROL_ENABLE: u32 = 1 << 12;
+    const RTS_CONTROL_HANDSHAKE: u32 = 0b10 << 12;
+
+    let os_err = || format!("could not configure port: {}", io::Error::last_os_error());
     let handle = port.as_raw_handle() as isize;
-    // SAFETY: `handle` is the open COM port owned by `port`; DCB is plain data.
+    // SAFETY: `handle` is the open COM port owned by `port`; DCB and COMMTIMEOUTS are plain data
+    // and every pointer passed refers to a live local.
     unsafe {
         let mut dcb: DCB = std::mem::zeroed();
         dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
         if GetCommState(handle, &mut dcb) == 0 {
-            return Err(format!("could not configure port: {}", io::Error::last_os_error()));
+            return Err(os_err());
         }
-        if let Some(p) = parity {
-            dcb.Parity = p;
-            dcb._bitfield |= 0b10; // fParity
+        match config.parity.as_str() {
+            "Mark" => {
+                dcb.Parity = MARKPARITY;
+                dcb._bitfield |= F_PARITY;
+            }
+            "Space" => {
+                dcb.Parity = SPACEPARITY;
+                dcb._bitfield |= F_PARITY;
+            }
+            _ => {}
         }
-        if one5 {
+        if config.stopbits == "1.5" {
             dcb.StopBits = ONE5STOPBITS;
         }
+        // DTR on, DSR flow off; RTS on or CTS handshake; XON/XOFF independent of RTS/CTS.
+        dcb._bitfield &= !(DTR_MASK | RTS_MASK | F_OUTX_CTS_FLOW | F_OUTX_DSR_FLOW | F_OUT_X | F_IN_X);
+        dcb._bitfield |= DTR_CONTROL_ENABLE;
+        if config.rtscts {
+            dcb._bitfield |= RTS_CONTROL_HANDSHAKE | F_OUTX_CTS_FLOW;
+        } else {
+            dcb._bitfield |= RTS_CONTROL_ENABLE;
+        }
+        if config.xonxoff {
+            dcb._bitfield |= F_OUT_X | F_IN_X;
+        }
+        dcb.XonChar = 17;
+        dcb.XoffChar = 19;
         if SetCommState(handle, &dcb) == 0 {
-            return Err(format!("could not configure port: {}", io::Error::last_os_error()));
+            return Err(os_err());
+        }
+
+        // Long write timeout; the read fields stay as `serialport` set them.
+        let mut timeouts: COMMTIMEOUTS = std::mem::zeroed();
+        if GetCommTimeouts(handle, &mut timeouts) == 0 {
+            return Err(os_err());
+        }
+        timeouts.WriteTotalTimeoutConstant = WRITE_TIMEOUT_MS;
+        timeouts.WriteTotalTimeoutMultiplier = 0;
+        if SetCommTimeouts(handle, &timeouts) == 0 {
+            return Err(os_err());
         }
     }
     Ok(())
@@ -303,11 +439,11 @@ impl SerialManager {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.active.lock().expect("serial lock").as_ref().is_some_and(|a| !a.closed.load(Ordering::SeqCst))
+        lock(&self.active).as_ref().is_some_and(|a| !a.closed.load(Ordering::SeqCst))
     }
 
     pub fn current_config(&self) -> Option<SerialConfig> {
-        let guard = self.active.lock().expect("serial lock");
+        let guard = lock(&self.active);
         guard.as_ref().filter(|a| !a.closed.load(Ordering::SeqCst)).map(|a| a.config.clone())
     }
 
@@ -352,14 +488,14 @@ impl SerialManager {
                 let _ = done_tx.send(());
             })
             .map_err(|e| e.to_string())?;
-        *self.active.lock().expect("serial lock") =
+        *lock(&self.active) =
             Some(Active { config: config.clone(), writer: Arc::new(Mutex::new(writer)), stop, closed, done });
         Ok(())
     }
 
     /// Stop the reader and close the port (waits up to 0.5 s for the reader to let go).
     pub fn disconnect(&self) {
-        let active = self.active.lock().expect("serial lock").take();
+        let active = lock(&self.active).take();
         if let Some(a) = active {
             a.stop.store(true, Ordering::SeqCst);
             drop(a.writer);
@@ -367,25 +503,34 @@ impl SerialManager {
         }
     }
 
-    /// Write raw bytes. A write failure closes the connection and reports it.
+    /// Write raw bytes. A real I/O error closes the connection and reports it; a write that
+    /// stalls (flow control) returns `Err("Write timed out ...")` and leaves the link up.
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
         let (writer, closed) = {
-            let guard = self.active.lock().expect("serial lock");
+            let guard = lock(&self.active);
             match guard.as_ref().filter(|a| !a.closed.load(Ordering::SeqCst)) {
                 Some(a) => (a.writer.clone(), a.closed.clone()),
                 None => return Err("Serial port is not connected.".into()),
             }
         };
-        let mut w = writer.lock().expect("writer lock");
-        let result = w.write_all(data).and_then(|()| w.flush());
-        match result {
-            Ok(()) => Ok(data.len()),
-            Err(e) => {
-                closed.store(true, Ordering::SeqCst);
-                let _ = self.tx.send(SerialEvent::Disconnected(e.to_string()));
-                Err(e.to_string())
+        let mut w = lock(&writer);
+        let mut sent = 0;
+        while sent < data.len() {
+            match w.write(&data[sent..]) {
+                Ok(0) => return Err(format!("{WRITE_TIMED_OUT} ({sent} of {} bytes sent; check flow control)", data.len())),
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    return Err(format!("{WRITE_TIMED_OUT} ({sent} of {} bytes sent; check flow control)", data.len()));
+                }
+                Err(e) => {
+                    closed.store(true, Ordering::SeqCst);
+                    let _ = self.tx.send(SerialEvent::Disconnected(e.to_string()));
+                    return Err(e.to_string());
+                }
             }
         }
+        Ok(data.len())
     }
 
     /// Send a CLI command followed by `line_ending`.
@@ -395,11 +540,11 @@ impl SerialManager {
 
     /// Everything the reader reported since the last call.
     pub fn drain_events(&self) -> Vec<SerialEvent> {
-        let rx = self.rx.lock().expect("event lock");
+        let rx = lock(&self.rx);
         let mut events: Vec<SerialEvent> = rx.try_iter().collect();
         // A dead connection is cleaned up once the UI has heard about it.
         if events.iter().any(|e| !matches!(e, SerialEvent::Data(_))) {
-            let mut guard = self.active.lock().expect("serial lock");
+            let mut guard = lock(&self.active);
             if guard.as_ref().is_some_and(|a| a.closed.load(Ordering::SeqCst)) {
                 if let Some(a) = guard.take() {
                     a.stop.store(true, Ordering::SeqCst);
@@ -447,6 +592,14 @@ mod tests {
         assert_eq!(port_label("COM3", "COM3"), "COM3");
         assert_eq!(port_label("COM3", "USB Serial Device (COM3)"), "USB Serial Device (COM3)");
         assert_eq!(port_label("COM3", "Silicon Labs CP210x"), "COM3 — Silicon Labs CP210x");
+    }
+
+    #[test]
+    #[ignore = "prints the ports of the machine it runs on"]
+    fn print_local_ports() {
+        for p in list_serial_ports() {
+            println!("{} => {}", p.device, p.label);
+        }
     }
 
     #[test]

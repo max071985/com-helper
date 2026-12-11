@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { open as pickFolder, ask } from "@tauri-apps/plugin-dialog";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import Modal from "../Modal.svelte";
   import {
     api, on, EVENTS,
@@ -31,6 +31,9 @@
   /** Shown before (or without) a successful check, e.g. when GitHub is unreachable. */
   let appVersion = $state("");
   api.getSnapshot().then((snap) => (appVersion = snap.version)).catch(() => {});
+  /** Install & Restart only works from a packaged release build. */
+  let packaged = $state(true);
+  api.isPackaged().then((p) => (packaged = p)).catch(() => {});
 
   const norm = (v: string) => v.trim().replace(/^[vV]/, "");
   let releases = $derived(result?.available_releases ?? []);
@@ -108,7 +111,7 @@
     try {
       await api.saveUpdateSettings({ ...settings, repo_slug: settings.repo_slug.trim() });
     } catch (e) {
-      error = `Could not save settings: ${errText(e)}`;
+      error = errText(e);
     }
   }
 
@@ -119,14 +122,16 @@
   async function download() {
     if (!asset || !release || busy) return;
     try {
-      const dir = await pickFolder({ directory: true, title: "Choose Folder to Save Release" });
-      if (!dir || Array.isArray(dir)) return;
       busy = "download";
       error = "";
       info = "";
       progress = { downloaded: 0, total: 0 };
-      progressLabel = `Downloading ${asset.name}…`;
-      const saved = await api.downloadRelease(asset, dir);
+      progressLabel = "Choose a folder…";
+      const saved = await api.downloadRelease(release.tag_name, asset.name);
+      if (!saved) {
+        progressLabel = "";
+        return;
+      }
       progress = { downloaded: 1, total: 1 };
       progressLabel = "Download complete";
       info = `Downloaded ${release.tag_name} to: ${saved}`;
@@ -156,7 +161,7 @@
     progress = { downloaded: 0, total: 0 };
     progressLabel = `Downloading ${asset.name}…`;
     try {
-      await api.installRelease(asset);
+      await api.installRelease(release.tag_name, asset.name);
       progressLabel = "Restarting…";
     } catch (e) {
       progress = { downloaded: 0, total: 0 };
@@ -297,7 +302,8 @@
     {#if busy}<button class="danger" onclick={cancel}>Cancel</button>{/if}
     <button onclick={check} disabled={checking || !!busy}>{checking ? "Checking…" : "Check Now"}</button>
     <button onclick={download} disabled={!asset || !!busy || checking}>Download…</button>
-    <button class="primary" onclick={install} disabled={!asset || !!busy || checking}>Install &amp; Restart</button>
+    <button class="primary" onclick={install} disabled={!asset || !!busy || checking || !packaged}
+      title={packaged ? "" : "Install & Restart only works in the packaged release. Use Download… instead."}>Install &amp; Restart</button>
     <button onclick={close}>Close</button>
   {/snippet}
 </Modal>

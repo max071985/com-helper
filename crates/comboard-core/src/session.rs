@@ -449,6 +449,11 @@ impl Session {
         let cmd = command.trim_end_matches(['\r', '\n']).to_string();
         let eol = self.line_ending.clone();
         if let Err(e) = self.serial.send_command(&cmd, &eol) {
+            if e.starts_with(crate::serial::WRITE_TIMED_OUT) {
+                // Flow control stalled the write: the link is still up.
+                self.set_status(e.clone(), StatusTone::Warn);
+                return Err(e);
+            }
             let msg = format!("Write failed ({e})");
             self.handle_disconnect(&msg, now);
             return Err(msg);
@@ -670,6 +675,11 @@ impl Session {
             self.pending.push(SessionEvent::Run(RunEvent { run: self.run_state(), messages: Vec::new() }));
         }
         if let Err(e) = self.serial.send_command(&action.command, &action.line_ending) {
+            if e.starts_with(crate::serial::WRITE_TIMED_OUT) {
+                // Flow control stalled the write: stop the run but keep the link up.
+                self.abort_run(&e, now);
+                return;
+            }
             let msg = format!("Write failed ({e})");
             self.abort_run(&msg, now);
             self.handle_disconnect(&msg, now);

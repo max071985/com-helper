@@ -3,7 +3,7 @@
  * components render; backend events are applied here and commands are wrapped with
  * error handling so a failed call never crashes the UI.
  */
-import { open, save, ask, message } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   api, on, EVENTS, inTauri, DEFAULT_DIFF_OPTIONS, LINE_ENDINGS,
   type CaptureEvent, type ConnectionEvent, type DiffOptions, type DiffView, type LogEvent,
@@ -106,6 +106,8 @@ class AppState {
   traceOpen = $state(false);
   editorOpen = $state(false);
   editorScript = $state("");
+  /** Seed for the Pattern Tester: real output of the selected step, else the first recorded output. */
+  editorSample = $state("");
   editorWorkflow = $state.raw<Workflow | null>(null);
   namePromptOpen = $state(false);
 
@@ -185,7 +187,7 @@ class AppState {
         this.applyUiSettings(ui);
       }),
       this.guard("Updates", async () => { this.updateSettings = await api.getUpdateSettings(); }),
-      this.guard("Workflows", async () => { this.workflows = await api.listWorkflows(); }),
+      this.guard("Workflows", () => this.reloadWorkflows()),
     ]);
     await this.subscribe();
     await this.guard("Snapshot", async () => this.applySnapshot(await api.getSnapshot()));
@@ -407,7 +409,8 @@ class AppState {
     try { await api.sendCommand(slot, command.replace(/[\r\n]+$/, "")); return true; }
     catch (e) {
       // A write failure is already reported in the status bar by the backend.
-      if (!errText(e).startsWith("Write failed (")) this.fail("Send failed", e);
+      const m = errText(e);
+      if (!m.startsWith("Write failed (") && !m.startsWith("Write timed out")) this.fail("Send failed", e);
       return false;
     }
   }
@@ -438,13 +441,11 @@ class AppState {
 
   async loadLog(slot: Slot): Promise<void> {
     try {
-      const path = await open({
-        title: "Load Board Log", multiple: false, directory: false,
-        filters: [{ name: "Log / Text files", extensions: ["log", "txt"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      const text = await api.readTextFile(path);
-      await this.setLogText(slot, text);
+      const file = await api.openTextFile("Load Board Log", [
+        { name: "Log / Text files", extensions: ["log", "txt"] }, { name: "All files", extensions: ["*"] },
+      ]);
+      if (!file) return;
+      await this.setLogText(slot, file.text);
     } catch (e) { await this.alert(`Could not read file:\n${errText(e)}`, "Load Failed", "error"); }
   }
 
@@ -458,19 +459,17 @@ class AppState {
 
   async saveLog(slot: Slot): Promise<void> {
     try {
-      const path = await save({
-        title: "Save Board Log",
-        defaultPath: slot === "good" ? "known_good_board.log" : "test_board.log",
-        filters: [{ name: "Log files", extensions: ["log"] }, { name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path) return;
-      await api.writeTextFile(path, this.logs[slot].raw);
+      await api.saveTextFile(
+        "Save Board Log", slot === "good" ? "known_good_board.log" : "test_board.log",
+        [{ name: "Log files", extensions: ["log"] }, { name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
+        this.logs[slot].raw,
+      );
     } catch (e) { await this.alert(`Could not write file:\n${errText(e)}`, "Save Failed", "error"); }
   }
 
   async pasteLog(slot: Slot): Promise<string | null> {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await api.readClipboard();
       if (!text) return null;
       await this.setLogText(slot, text);
       return null;
@@ -519,14 +518,13 @@ class AppState {
       return;
     }
     try {
-      const path = await save({
-        title: "Export Diff Report", defaultPath: "board_diff.diff",
-        filters: [{ name: "Diff files", extensions: ["diff", "patch"] }, { name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path) return;
       const text = await api.diffReport($state.snapshot(this.diffOptions) as DiffOptions);
-      await api.writeTextFile(path, text);
-      this.setStatus(`Exported diff to ${path}`, "ok");
+      const path = await api.saveTextFile(
+        "Export Diff Report", "board_diff.diff",
+        [{ name: "Diff files", extensions: ["diff", "patch"] }, { name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
+        text,
+      );
+      if (path) this.setStatus(`Exported diff to ${path}`, "ok");
     } catch (e) { await this.alert(`Could not write diff file:\n${errText(e)}`, "Export Failed", "error"); }
   }
 
@@ -682,14 +680,17 @@ class AppState {
     } catch (e) { this.fail("Deleting workflow", e); }
   }
 
+  /** Refresh the list; a corrupt workflows.json (backed up by the core) is reported once. */
+  async reloadWorkflows(): Promise<void> {
+    const { workflows, warning } = await api.listWorkflows();
+    this.workflows = workflows;
+    if (warning) void this.alert(warning, "Workflows Reset", "warning");
+  }
+
   async importWorkflow(): Promise<void> {
     try {
-      const path = await open({
-        title: "Import Workflow", multiple: false, directory: false,
-        filters: [{ name: "Workflow JSON", extensions: ["json"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      const wf = await api.importWorkflow(path);
+      const wf = await api.importWorkflow();
+      if (!wf) return;
       this.workflows = await api.saveWorkflow(wf);
       this.loadKey(wf.id);
       this.panelOpen = true;
@@ -701,12 +702,7 @@ class AppState {
     if (!wf) { await this.alert("Create or select a workflow first.", "Nothing to Export", "info"); return; }
     try {
       const stem = wf.name.replace(/[^\w.\- ]+/g, "_").trim().replace(/\s+/g, "_") || "workflow";
-      const path = await save({
-        title: "Export Workflow", defaultPath: `${stem}.json`,
-        filters: [{ name: "Workflow JSON", extensions: ["json"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path) return;
-      await api.exportWorkflow(wf, path);
+      await api.exportWorkflow(wf, `${stem}.json`);
     } catch (e) { await this.alert(`Could not export workflow:\n${errText(e)}`, "Export Failed", "error"); }
   }
 
@@ -718,7 +714,7 @@ class AppState {
     if (!name.trim()) return;
     try {
       const wf = await api.saveRecorded(name.trim());
-      this.workflows = await api.listWorkflows();
+      await this.reloadWorkflows();
       this.loadKey(wf.id);
       this.panelOpen = true;
       this.setStatus(`Saved workflow '${wf.name}' (${wf.steps.length} cmds)`, "ok");
@@ -808,6 +804,11 @@ class AppState {
       if (this.scriptText && (await api.scriptMatches(this.scriptText, this.editSteps))) script = this.scriptText;
       else script = await api.formatScript(this.editSteps, DEFAULT_WAIT_MS);
       this.editorScript = script;
+      const idx = this.selectedStep;
+      const actual = idx !== null ? this.lastResult?.steps.find((r) => r.step_index === idx)?.actual_output : "";
+      this.editorSample =
+        actual || (idx !== null ? this.editSteps[idx]?.expected_output : "") ||
+        this.editSteps.find((x) => x.expected_output)?.expected_output || "";
       const ex = this.existing();
       this.editorWorkflow = await this.workflowFromEditor(
         ex?.id ?? this.editingId ?? "transient",
@@ -819,10 +820,11 @@ class AppState {
     } catch (e) { this.fail("Script Editor", e); }
   }
 
-  async applyScript(text: string, steps: WorkflowStep[]): Promise<void> {
+  /** Resolves true when the script was applied (the editor may close), false when refused or failed. */
+  async applyScript(text: string, steps: WorkflowStep[]): Promise<boolean> {
     if (this.run) {
       await this.alert("A workflow is running. Stop it or wait for it to finish, then click Apply Script again.", "Run in Progress");
-      return;
+      return false;
     }
     try {
       const carried = await api.carryOver(this.editSteps, steps);
@@ -831,7 +833,8 @@ class AppState {
       this.scriptText = text;
       this.clearResult();
       this.setStatus("Script applied — click Save to keep it", "ok");
-    } catch (e) { this.fail("Applying script", e); }
+      return true;
+    } catch (e) { this.fail("Applying script", e); return false; }
   }
 
   // ================================================================ running
@@ -928,14 +931,13 @@ class AppState {
     if (!this.lastResult) { await this.alert("Run a workflow test first.", "No Test Result", "info"); return; }
     try {
       const stem = this.lastResult.workflow_name.replace(/[^\w.\- ]+/g, "_").trim().replace(/\s+/g, "_") || "test";
-      const path = await save({
-        title: "Export Unit Test Report", defaultPath: `${stem}_report.txt`,
-        filters: [{ name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path) return;
       const text = await api.reportText();
       if (text === null) { await this.alert("Run a workflow test first.", "No Test Result", "info"); return; }
-      await api.writeTextFile(path, text);
+      await api.saveTextFile(
+        "Export Unit Test Report", `${stem}_report.txt`,
+        [{ name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
+        text,
+      );
     } catch (e) { await this.alert(`Could not write report:\n${errText(e)}`, "Export Failed", "error"); }
   }
 

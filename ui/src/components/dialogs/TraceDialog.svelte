@@ -2,7 +2,6 @@
   import Modal from "../Modal.svelte";
   import { api } from "../../lib/api";
   import { errText } from "../../lib/format";
-  import { save } from "@tauri-apps/plugin-dialog";
 
   interface Props {
     open: boolean;
@@ -69,7 +68,7 @@
   async function copyAll() {
     const text = (shown ? shown.map((i) => lines[i]) : lines).join("\n");
     try {
-      await navigator.clipboard.writeText(text);
+      await api.writeClipboard(text);
       flash(`Copied ${count.toLocaleString()} lines`);
     } catch (e) {
       flash(`Copy failed: ${errText(e)}`, true);
@@ -78,14 +77,13 @@
 
   async function saveFile() {
     try {
-      const path = await save({
-        title: "Save Run Trace",
-        defaultPath: "run-trace.txt",
-        filters: [{ name: "Text", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
-      });
-      if (!path) return;
-      await api.writeTextFile(path, (shown ? shown.map((i) => lines[i]) : lines).join("\n") + "\n");
-      flash(`Saved to ${path}`);
+      const path = await api.saveTextFile(
+        "Save Run Trace",
+        "run-trace.txt",
+        [{ name: "Text", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
+        (shown ? shown.map((i) => lines[i]) : lines).join("\n") + "\n",
+      );
+      if (path) flash(`Saved to ${path}`);
     } catch (e) {
       flash(`Save failed: ${errText(e)}`, true);
     }

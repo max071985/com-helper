@@ -60,7 +60,7 @@
 <TraceDialog open={app.traceOpen} title={`Run Trace — ${app.lastResult?.workflow_name ?? (app.wfName || "workflow")}`}
   lines={app.lastTrace} onClose={() => (app.traceOpen = false)} />
 {#if app.editorWorkflow}
-  <ScriptEditor open={app.editorOpen} workflow={app.editorWorkflow} script={app.editorScript} defaultWait={500}
+  <ScriptEditor open={app.editorOpen} workflow={app.editorWorkflow} script={app.editorScript} sample={app.editorSample} defaultWait={500}
     onApply={(text, steps) => app.applyScript(text, steps)} onClose={() => (app.editorOpen = false)} />
 {/if}
 

@@ -41,6 +41,19 @@ fn versions_match_python() {
     }
 }
 
+/// The Python goldens plus the two deliberate improvements made in the Rust port:
+/// `chcp 65001` so non-ASCII paths survive (the script is written as UTF-8), and relaunching the
+/// old exe after a failed replace is rolled back, so the user is not left without the app.
+fn intended_script_edits(golden: &Value) -> Value {
+    let Some(text) = golden.as_str() else { return golden.clone() };
+    let text = text.replacen("@echo off\r\n", "@echo off\r\nchcp 65001 >nul\r\n", 1).replacen(
+        "copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n    exit /b 1",
+        "copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n    if exist \"%DST%\" start \"\" \"%DST%\"\r\n    exit /b 1",
+        1,
+    );
+    Value::String(text)
+}
+
 #[test]
 fn validation_matches_python() {
     let g = golden("updater");
@@ -58,7 +71,7 @@ fn validation_matches_python() {
     for case in g["scripts"].as_array().unwrap() {
         let cleanup = case[3].as_str().map(Path::new);
         let got = build_windows_update_script(case[0].as_i64().unwrap(), Path::new(s(&case[1])), Path::new(s(&case[2])), cleanup);
-        assert_eq!(or_error(got), case[4], "script {case}");
+        assert_eq!(or_error(got), intended_script_edits(&case[4]), "script {case}");
     }
     for case in g["settings"].as_array().unwrap() {
         assert_eq!(UpdateSettings::from_value(&case[0]).to_value(), case[1], "settings {}", case[0]);

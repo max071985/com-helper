@@ -677,6 +677,26 @@ fn safe_file_name(name: &str) -> Result<String, UpdateError> {
     Ok(base.to_string())
 }
 
+/// Accept only a download URL that belongs to the configured repository: a
+/// `github.com/{slug}/releases/download/...` link or an `api.github.com/repos/{slug}/releases/assets/...` link.
+pub fn validate_release_download_url(url: &str, repo_slug: &str) -> Result<(), UpdateError> {
+    let slug = validate_repo_slug(repo_slug)?.to_lowercase();
+    let checked = validate_https_url(url, HostSet::Download)?;
+    let rest = checked.strip_prefix("https://").unwrap_or(&checked);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = path.split(['?', '#']).next().unwrap_or("").to_lowercase();
+    let ok = !path.split('/').any(|seg| seg == "..") && match host.to_lowercase().trim_end_matches('.') {
+        "github.com" => path.strip_prefix(&format!("{slug}/releases/download/")).is_some_and(|r| !r.is_empty()),
+        "api.github.com" => path.strip_prefix(&format!("repos/{slug}/releases/assets/")).is_some_and(|r| !r.is_empty()),
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        err(format!("Refusing a download URL outside {slug}'s releases: {}", pytext::repr(url)))
+    }
+}
+
 /// Download an asset over HTTPS into `dest_dir`, checking GitHub's SHA-256 digest.
 /// `progress(downloaded, total)` is called per chunk; set `cancel` to stop.
 pub fn download_release_asset(
@@ -853,6 +873,7 @@ pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Pat
     }
     Ok([
         "@echo off\r\n".to_string(),
+        "chcp 65001 >nul\r\n".into(),
         "setlocal\r\n".into(),
         format!("set \"PID={pid}\"\r\n"),
         format!("set \"SRC={src}\"\r\n"),
@@ -873,6 +894,7 @@ pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Pat
         "copy /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n".into(),
         "if errorlevel 1 (\r\n".into(),
         "    if exist \"%BAK%\" copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n".into(),
+        "    if exist \"%DST%\" start \"\" \"%DST%\"\r\n".into(),
         "    exit /b 1\r\n".into(),
         ")\r\n".into(),
         "if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n".into(),

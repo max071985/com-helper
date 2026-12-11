@@ -57,7 +57,7 @@ This runs `npm ci` if needed, builds `target\release\COMBoardDiff.exe`, and asse
 5. **Run Scripts & Unit Tests**:
    - Click **▶ Run on Good** to execute a workflow on the Known-Good board and capture/update its baseline outputs.
    - Plug in the device under test and click **▶ Run Test (DUT)** to replay the exact commands and run per-step unit tests against the Known-Good baseline, with PASS/FAIL badges, step diff inspection, and **Export Report…**.
-6. **Capture & Compare Logs**: You can also record passive boot logs or **Load**, **Save**, **Paste** (right-click), or **Export Diff…** without a connected board. Differences are highlighted side-by-side with inline character diffs, summary counts, Prev/Next navigation (`‹` / `›`), and optional **Differences only** / **Ignore timestamps** / **Ignore whitespace** filters.
+6. **Capture & Compare Logs**: You can also record passive boot logs or **Load**, **Save**, **Paste**, or **Export Diff…** without a connected board. Right-clicking a log pane opens a menu (Copy Selection, Copy All, Paste Log, Load…, Save…, Clear); Ctrl+A then Ctrl+C copies a whole log. Differences are highlighted side-by-side with inline character diffs, summary counts, Prev/Next navigation (`‹` / `›`), and optional **Differences only** / **Ignore timestamps** / **Ignore whitespace** filters.
 7. **Check for Updates**: Click **Updates** in the top-right bar to fetch releases from [max071985/com-helper](https://github.com/max071985/com-helper/releases), view release notes, download new versions, or **Install & Restart**.
 
 ## Publishing a Release

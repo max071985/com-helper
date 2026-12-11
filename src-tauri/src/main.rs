@@ -13,6 +13,7 @@ fn main() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let state = state::AppState::new(std::env::var("COMBOARD_DEMO").is_ok_and(|v| v == "1"));
             app.manage(state);

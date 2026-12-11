@@ -14,13 +14,15 @@
     workflow: Workflow;
     /** Initial script text (workflow.script_text, or formatted from its steps). */
     script: string;
+    /** Real board output to seed the Pattern Tester with (empty = the canned sample). */
+    sample?: string;
     /** Default wait in ms for commands without an explicit wait. */
     defaultWait: number;
     /** "Apply Script": parsed steps (Known-Good outputs NOT yet carried over) and the raw text. */
-    onApply: (text: string, steps: WorkflowStep[]) => void;
+    onApply: (text: string, steps: WorkflowStep[]) => Promise<boolean>;
     onClose: () => void;
   }
-  let { open, workflow, script, defaultWait, onApply, onClose }: Props = $props();
+  let { open, workflow, script, sample: seedSample = "", defaultWait, onApply, onClose }: Props = $props();
 
   const LH = 20; // editor line height (px), shared by textarea, overlay and gutter
 
@@ -42,7 +44,8 @@
   let snippetIdx = $state(0);
 
   let cond = $state('contains "READY"');
-  let sample = $state("FW version v2.1.0\nTemp=41.5C\nstatus: READY\n> ");
+  const DEFAULT_SAMPLE = "FW version v2.1.0\nTemp=41.5C\nstatus: READY\n> ";
+  let sample = $state(DEFAULT_SAMPLE);
   let timedOut = $state(false);
   let tester = $state<{ ok: boolean; lines: string[] } | { error: string } | null>(null);
 
@@ -61,6 +64,7 @@
     if (!open) return;
     untrack(() => {
       text = script;
+      sample = seedSample || DEFAULT_SAMPLE;
       errorLine = null;
       views = [];
       dry = null;
@@ -193,8 +197,7 @@
       ).catch(() => {});
       return;
     }
-    onApply(text, r.steps);
-    onClose();
+    if (await onApply(text, r.steps)) onClose();
   }
 
   async function startDryRun() {

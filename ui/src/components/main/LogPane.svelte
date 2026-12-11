@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { Slot } from "../../lib/api";
+  import { api, type Slot } from "../../lib/api";
   import { stripAnsi } from "../../lib/logbuffer.svelte";
   import { app } from "../../lib/state.svelte";
   import Modal from "../Modal.svelte";
@@ -102,7 +102,7 @@
 
   const fullText = () => (strip ? stripAnsi(buf.raw) : buf.raw);
   async function copy(text: string) {
-    try { await navigator.clipboard.writeText(text); app.setStatus(`Copied ${text.length} characters`, "ok"); }
+    try { await api.writeClipboard(text); app.setStatus(`Copied ${text.length} characters`, "ok"); }
     catch (e) { app.fail("Copy", e); }
   }
   function onContext(e: MouseEvent) {

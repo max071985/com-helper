@@ -7,7 +7,7 @@ use std::time::Instant;
 use comboard_core::demo::DemoPorts;
 use comboard_core::serial::SystemPorts;
 use comboard_core::session::{Session, SessionEvent};
-use comboard_core::updater::SettingsStore;
+use comboard_core::updater::{SettingsStore, UpdateCheckResult};
 use comboard_core::workflow::DryRunSession;
 use comboard_core::workflow::store::WorkflowStore;
 use tauri::{AppHandle, Emitter};
@@ -19,6 +19,9 @@ pub struct AppState {
     pub dry_run: Mutex<Option<DryRunSession>>,
     /// Set by `cancel_download`, polled by the downloader.
     pub cancel: AtomicBool,
+    /// The last result of `check_updates`: the only source of assets `download_release` and
+    /// `install_release` will fetch (the webview supplies identifiers, never URLs).
+    pub last_check: Mutex<Option<UpdateCheckResult>>,
     /// `settings.json` (update and UI preferences).
     pub settings: SettingsStore,
     /// `workflows.json`.
@@ -37,6 +40,7 @@ impl AppState {
             session: Mutex::new(Session::new(opener, store.clone(), demo)),
             dry_run: Mutex::new(None),
             cancel: AtomicBool::new(false),
+            last_check: Mutex::new(None),
             settings: SettingsStore::default(),
             store,
             demo,

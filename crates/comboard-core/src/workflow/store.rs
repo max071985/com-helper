@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -55,6 +56,8 @@ pub fn write_atomic(path: &Path, text: &str, prefix: &str) -> io::Result<()> {
 #[derive(Debug, Clone)]
 pub struct WorkflowStore {
     pub path: PathBuf,
+    /// Set when an unreadable `workflows.json` was moved aside; handed out once by `take_warning`.
+    warning: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for WorkflowStore {
@@ -65,14 +68,35 @@ impl Default for WorkflowStore {
 
 impl WorkflowStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, warning: Arc::default() }
     }
 
+    /// The one-time notice about a corrupt `workflows.json` that was backed up, if any.
+    pub fn take_warning(&self) -> Option<String> {
+        self.warning.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// All workflows. A file that is not valid JSON is renamed to
+    /// `workflows.json.corrupt-<YYYYMMDD-HHMMSS>` and the list starts empty (see `take_warning`).
     pub fn load_all(&self) -> io::Result<Vec<Workflow>> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
-        let raw = read_json(&self.path)?;
+        let raw = match read_json(&self.path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                let name = self.path.file_name().map_or_else(|| "workflows.json".into(), |n| n.to_string_lossy().into_owned());
+                let backup = self.path.with_file_name(format!("{name}.corrupt-{stamp}"));
+                fs::rename(&self.path, &backup)?;
+                *self.warning.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
+                    "{name} could not be read ({e}). It was saved as {} and the workflow list was reset.",
+                    backup.display()
+                ));
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e),
+        };
         Ok(match raw.get("workflows") {
             Some(Value::Array(items)) => items.iter().filter(|v| v.is_object()).map(Workflow::from_value).collect(),
             _ => Vec::new(),

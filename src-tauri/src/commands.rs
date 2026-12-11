@@ -1,6 +1,7 @@
 //! Tauri commands: one per entry of `ui/src/lib/api.ts`. Errors are plain strings.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -13,16 +14,18 @@ use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
 use comboard_core::session::{SessionSnapshot, Slot};
 use comboard_core::updater::{
     APP_VERSION, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport, check_for_updates,
-    download_release_asset, extract_exe_from_zip, launch_windows_self_update, safe_staging_subdir, validate_https_url,
+    can_write_directory, download_release_asset, extract_exe_from_zip, launch_windows_self_update, safe_staging_subdir, validate_https_url,
+    validate_release_download_url, validate_repo_slug,
 };
 use comboard_core::workflow::store::WorkflowStore;
 use comboard_core::workflow::{
     DEFAULT_WAIT_MS, DryRunSession, RunMode, Workflow, WorkflowStep, carry_over_baselines, format_script_text, new_id, parse_script_text,
     script_matches_steps,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 type Res<T> = Result<T, String>;
@@ -33,6 +36,8 @@ const GUIDE_HTML: &str = include_str!("../../docs/scripting-guide.html");
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         get_snapshot,
+        read_clipboard,
+        write_clipboard,
         list_ports,
         connect,
         disconnect,
@@ -64,8 +69,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         import_workflow,
         export_workflow,
         new_workflow_id,
-        read_text_file,
-        write_text_file,
+        open_text_file,
+        save_text_file,
         open_guide,
         get_ui_settings,
         save_ui_settings,
@@ -75,6 +80,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         download_release,
         install_release,
         cancel_download,
+        is_packaged,
         open_url,
     ]
 }
@@ -270,9 +276,17 @@ fn dry_run_stop(state: State<'_, AppState>) -> Res<DryRunState> {
 
 // ---------------------------------------------------------------- workflows & files
 
+#[derive(Serialize)]
+struct WorkflowList {
+    workflows: Vec<Workflow>,
+    /// Set once when an unreadable `workflows.json` was backed up and the list reset.
+    warning: Option<String>,
+}
+
 #[tauri::command]
-fn list_workflows(state: State<'_, AppState>) -> Res<Vec<Workflow>> {
-    state.store.load_all().map_err(|e| format!("Could not read workflows: {e}"))
+fn list_workflows(state: State<'_, AppState>) -> Res<WorkflowList> {
+    let workflows = state.store.load_all().map_err(|e| format!("Could not read workflows: {e}"))?;
+    Ok(WorkflowList { workflows, warning: state.store.take_warning() })
 }
 
 #[tauri::command]
@@ -286,34 +300,106 @@ fn delete_workflow(state: State<'_, AppState>, id: String) -> Res<Vec<Workflow>>
 }
 
 #[tauri::command]
-fn import_workflow(path: String) -> Res<Workflow> {
-    WorkflowStore::import_workflow(Path::new(&path)).map_err(|e| format!("Could not import workflow: {e}"))
-}
-
-#[tauri::command]
-fn export_workflow(workflow: Workflow, path: String) -> Res<()> {
-    WorkflowStore::export_workflow(&workflow, Path::new(&path)).map_err(|e| format!("Could not export workflow: {e}"))
-}
-
-#[tauri::command]
 fn new_workflow_id() -> String {
     new_id()
 }
 
-#[tauri::command]
-fn read_text_file(path: String) -> Res<String> {
-    let bytes = fs::read(&path).map_err(|e| format!("Could not read {path}: {e}"))?;
+/// Largest file the app will read into memory.
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A file type entry of a native dialog (`{name: "Log files", extensions: ["log"]}`).
+#[derive(Deserialize)]
+struct FileFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct OpenedFile {
+    path: String,
+    name: String,
+    text: String,
+}
+
+/// Show a native open/save dialog and wait for it. Must run off the main thread (see `blocking`).
+fn pick_file(app: &AppHandle, title: &str, filters: &[FileFilter], default_name: Option<&str>) -> Res<Option<PathBuf>> {
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    for f in filters {
+        let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+        dialog = dialog.add_filter(&f.name, &exts);
+    }
+    let picked = match default_name {
+        Some(name) => dialog.set_file_name(name).blocking_save_file(),
+        None => dialog.blocking_pick_file(),
+    };
+    picked.map(|p| p.into_path().map_err(|e| format!("Could not use the chosen file: {e}"))).transpose()
+}
+
+/// Read a text file (lossy UTF-8, BOM stripped), refusing anything over `MAX_READ_BYTES`.
+fn read_capped(path: &Path) -> Res<String> {
+    let fail = |e: &dyn std::fmt::Display| format!("Could not read {}: {e}", path.display());
+    let mut bytes = Vec::new();
+    fs::File::open(path).map_err(|e| fail(&e))?.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes).map_err(|e| fail(&e))?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err(format!("{} is larger than {} MiB and cannot be opened.", path.display(), MAX_READ_BYTES >> 20));
+    }
     let text = String::from_utf8_lossy(&bytes);
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
+/// "Open" dialog, then the file's text; `None` when cancelled.
 #[tauri::command]
-fn write_text_file(path: String, text: String) -> Res<()> {
-    let target = Path::new(&path);
-    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not write {path}: {e}"))?;
-    }
-    fs::write(target, text).map_err(|e| format!("Could not write {path}: {e}"))
+async fn open_text_file(app: AppHandle, title: String, filters: Vec<FileFilter>) -> Res<Option<OpenedFile>> {
+    blocking(move || {
+        let Some(path) = pick_file(&app, &title, &filters, None)? else { return Ok(None) };
+        let text = read_capped(&path)?;
+        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        Ok(Some(OpenedFile { path: path.to_string_lossy().into_owned(), name, text }))
+    })
+    .await
+}
+
+/// "Save" dialog, then write `text`; the saved path, or `None` when cancelled.
+#[tauri::command]
+async fn save_text_file(app: AppHandle, title: String, default_name: String, filters: Vec<FileFilter>, text: String) -> Res<Option<String>> {
+    blocking(move || {
+        let Some(path) = pick_file(&app, &title, &filters, Some(&default_name))? else { return Ok(None) };
+        fs::write(&path, text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+fn json_filters() -> Vec<FileFilter> {
+    vec![
+        FileFilter { name: "Workflow JSON".into(), extensions: vec!["json".into()] },
+        FileFilter { name: "All files".into(), extensions: vec!["*".into()] },
+    ]
+}
+
+#[tauri::command]
+async fn import_workflow(app: AppHandle) -> Res<Option<Workflow>> {
+    blocking(move || {
+        let Some(path) = pick_file(&app, "Import Workflow", &json_filters(), None)? else { return Ok(None) };
+        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_READ_BYTES) {
+            return Err(format!("{} is larger than {} MiB and cannot be imported.", path.display(), MAX_READ_BYTES >> 20));
+        }
+        WorkflowStore::import_workflow(&path).map(Some).map_err(|e| format!("Could not import workflow: {e}"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn export_workflow(app: AppHandle, workflow: Workflow, default_name: String) -> Res<Option<String>> {
+    blocking(move || {
+        let Some(path) = pick_file(&app, "Export Workflow", &json_filters(), Some(&default_name))? else { return Ok(None) };
+        WorkflowStore::export_workflow(&workflow, &path).map_err(|e| format!("Could not export workflow: {e}"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
 }
 
 fn guide_path() -> PathBuf {
@@ -355,7 +441,8 @@ fn get_update_settings(state: State<'_, AppState>) -> UpdateSettings {
 }
 
 #[tauri::command]
-fn save_update_settings(state: State<'_, AppState>, settings: UpdateSettings) -> Res<()> {
+fn save_update_settings(state: State<'_, AppState>, mut settings: UpdateSettings) -> Res<()> {
+    settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
     state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
 }
 
@@ -366,10 +453,34 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static
 #[tauri::command]
 async fn check_updates(state: State<'_, AppState>) -> Res<UpdateCheckResult> {
     let settings = state.settings.load();
-    blocking(move || {
+    let result = blocking(move || {
         check_for_updates(&UreqTransport, APP_VERSION, &settings.repo_slug, settings.include_prereleases).map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+    *state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result.clone());
+    Ok(result)
+}
+
+/// The asset `tag_name`/`asset_name` of the last `check_updates` result, validated: a download URL inside the
+/// checked repository and a plain `.exe`/`.zip` file name. Nothing the webview sends is trusted beyond the identifiers.
+fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<ReleaseAsset> {
+    const NEED_CHECK: &str = "Check for updates first.";
+    let guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let check = guard.as_ref().ok_or(NEED_CHECK)?;
+    let mut asset = check
+        .available_releases
+        .iter()
+        .find(|r| r.tag_name == tag_name)
+        .and_then(|r| r.assets.iter().find(|a| a.name == asset_name))
+        .cloned()
+        .ok_or(NEED_CHECK)?;
+    validate_release_download_url(&asset.download_url, &check.repo_slug).map_err(|e| e.to_string())?;
+    asset.name = asset.name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    let lower = asset.name.to_ascii_lowercase();
+    if !(lower.ends_with(".exe") || lower.ends_with(".zip")) {
+        return Err("Only .exe and .zip release assets can be downloaded.".into());
+    }
+    Ok(asset)
 }
 
 #[derive(Serialize, Clone)]
@@ -391,36 +502,57 @@ fn download_with_progress(app: &AppHandle, cancel: &std::sync::atomic::AtomicBoo
     download_release_asset(&UreqTransport, asset, dest, &mut progress, cancel, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())
 }
 
+/// Download a release asset of the last check into a folder the user picks; `None` if they cancel.
 #[tauri::command]
-async fn download_release(app: AppHandle, asset: ReleaseAsset, dest_dir: String) -> Res<String> {
+async fn download_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<Option<String>> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let path = download_with_progress(&app, &state.cancel, &asset, Path::new(&dest_dir))?;
-        Ok(path.to_string_lossy().into_owned())
+        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        let Some(dir) = dialog.blocking_pick_folder() else { return Ok(None) };
+        let dir = dir.into_path().map_err(|e| format!("Could not use the chosen folder: {e}"))?;
+        let path = download_with_progress(&app, &state.cancel, &asset, &dir)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
 }
 
 #[tauri::command]
-async fn install_release(app: AppHandle, asset: ReleaseAsset) -> Res<()> {
+async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<()> {
     if cfg!(debug_assertions) {
         return Err("Install & Restart is only available in the released app.".into());
     }
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
+        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
+            return Err("This release has no checksum; use Download… and install manually.".into());
+        }
+        let target = std::env::current_exe().map_err(|e| format!("Could not locate the running app: {e}"))?;
+        if let Some(dir) = target.parent().filter(|d| !can_write_directory(d)) {
+            return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", dir.display()));
+        }
         let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem).to_string();
         let staging = safe_staging_subdir(&label, None).map_err(|e| e.to_string())?;
         let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
         let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
         let source = if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())? } else { downloaded };
-        let target = std::env::current_exe().map_err(|e| format!("Could not locate the running app: {e}"))?;
         launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())?;
         Ok(())
     })
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// Whether this is a packaged release build (the only one that can replace itself).
+#[tauri::command]
+fn is_packaged() -> bool {
+    !cfg!(debug_assertions)
 }
 
 #[tauri::command]
@@ -432,4 +564,21 @@ fn cancel_download(state: State<'_, AppState>) {
 fn open_url(app: AppHandle, url: String) -> Res<()> {
     let checked = validate_https_url(&url, HostSet::Web).map_err(|e| e.to_string())?;
     app.opener().open_url(checked, None::<&str>).map_err(|e| format!("Could not open the link: {e}"))
+}
+
+// ---------------------------------------------------------------- clipboard
+// Read and written on the Rust side: the webview's own clipboard API asks the user
+// for permission on every read, and the webview gets no clipboard capability.
+
+/// The clipboard's text, or "" when it holds no text.
+#[tauri::command]
+fn read_clipboard(app: AppHandle) -> String {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().read_text().unwrap_or_default()
+}
+
+#[tauri::command]
+fn write_clipboard(app: AppHandle, text: String) -> Res<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| format!("Could not copy to the clipboard: {e}"))
 }

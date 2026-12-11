@@ -214,6 +214,18 @@ export interface RecordedInfo {
   line_ending: string;
 }
 
+/** A native file-dialog type entry. */
+export interface FileFilter {
+  name: string;
+  extensions: string[];
+}
+
+export interface OpenedFile {
+  path: string;
+  name: string;
+  text: string;
+}
+
 export interface SessionSnapshot {
   version: string; // "0.2.0"
   demo: boolean; // COMBOARD_DEMO=1: a simulated board is offered as port "DEMO"
@@ -363,15 +375,24 @@ export const api = {
   dryRunStop: () => invoke<DryRunState>("dry_run_stop"),
 
   // ------------------------------------------------------------ workflows & files
-  listWorkflows: () => invoke<Workflow[]>("list_workflows"),
+  /** `warning` is set once when a corrupt workflows.json was backed up and the list reset. */
+  listWorkflows: () => invoke<{ workflows: Workflow[]; warning: string | null }>("list_workflows"),
   /** Insert or replace by id (stamps updated_at); returns the full list. */
   saveWorkflow: (workflow: Workflow) => invoke<Workflow[]>("save_workflow", { workflow }),
   deleteWorkflow: (id: string) => invoke<Workflow[]>("delete_workflow", { id }),
-  importWorkflow: (path: string) => invoke<Workflow>("import_workflow", { path }),
-  exportWorkflow: (workflow: Workflow, path: string) => invoke<void>("export_workflow", { workflow, path }),
+  /** Shows the native "Import Workflow" dialog; null when cancelled. */
+  importWorkflow: () => invoke<Workflow | null>("import_workflow"),
+  /** Shows the native "Export Workflow" dialog; returns the saved path, null when cancelled. */
+  exportWorkflow: (workflow: Workflow, defaultName: string) =>
+    invoke<string | null>("export_workflow", { workflow, defaultName }),
   newWorkflowId: () => invoke<string>("new_workflow_id"),
-  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
-  writeTextFile: (path: string, text: string) => invoke<void>("write_text_file", { path, text }),
+  /** Native open dialog + read (max 64 MiB); null when cancelled. */
+  openTextFile: (title: string, filters: FileFilter[]) => invoke<OpenedFile | null>("open_text_file", { title, filters }),
+  readClipboard: () => invoke<string>("read_clipboard"),
+  writeClipboard: (text: string) => invoke<void>("write_clipboard", { text }),
+  /** Native save dialog + write; returns the saved path, null when cancelled. */
+  saveTextFile: (title: string, defaultName: string, filters: FileFilter[], text: string) =>
+    invoke<string | null>("save_text_file", { title, defaultName, filters, text }),
   /** Opens the bundled scripting guide in the default browser. */
   openGuide: () => invoke<void>("open_guide"),
   getUiSettings: () => invoke<UiSettings>("get_ui_settings"),
@@ -381,10 +402,12 @@ export const api = {
   getUpdateSettings: () => invoke<UpdateSettings>("get_update_settings"),
   saveUpdateSettings: (settings: UpdateSettings) => invoke<void>("save_update_settings", { settings }),
   checkUpdates: () => invoke<UpdateCheckResult>("check_updates"),
-  /** Download an asset into destDir (progress via "update://progress"); returns the saved path. */
-  downloadRelease: (asset: ReleaseAsset, destDir: string) => invoke<string>("download_release", { asset, destDir }),
+  /** Asks for a folder, then downloads an asset of the last check (progress via "update://progress"); null when cancelled. */
+  downloadRelease: (tagName: string, assetName: string) => invoke<string | null>("download_release", { tagName, assetName }),
   /** Download, verify, extract if zipped, start the self-replace script and exit the app. */
-  installRelease: (asset: ReleaseAsset) => invoke<void>("install_release", { asset }),
+  installRelease: (tagName: string, assetName: string) => invoke<void>("install_release", { tagName, assetName }),
+  /** True in a packaged release build (the only one that can replace itself). */
+  isPackaged: () => invoke<boolean>("is_packaged"),
   cancelDownload: () => invoke<void>("cancel_download"),
   openUrl: (url: string) => invoke<void>("open_url", { url }), // only https://github.com URLs
 };

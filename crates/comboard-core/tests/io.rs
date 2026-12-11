@@ -19,6 +19,29 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn corrupt_workflows_file_is_backed_up_and_reset() {
+    let dir = temp_dir("corrupt");
+    let path = dir.join("workflows.json");
+    std::fs::write(&path, "{ not json").unwrap();
+    let store = WorkflowStore::new(path.clone());
+    assert!(store.load_all().unwrap().is_empty());
+    assert!(!path.exists());
+    let backups: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("workflows.json.corrupt-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(dir.join(&backups[0])).unwrap(), "{ not json");
+    let warning = store.take_warning().expect("warning");
+    assert!(warning.contains(&backups[0]));
+    assert!(store.take_warning().is_none(), "the warning is one-time");
+    // The store is usable afterwards.
+    let mut wf = Workflow::new("w1", "After", vec![WorkflowStep::command("a")]);
+    assert_eq!(store.upsert(&mut wf).unwrap().len(), 1);
+}
+
+#[test]
 fn store_round_trips_and_imports_both_formats() {
     let dir = temp_dir("store");
     let store = WorkflowStore::new(dir.join("sub").join("workflows.json"));
@@ -163,4 +186,27 @@ fn settings_keep_the_python_layout_and_the_ui_section() {
     std::fs::write(&store.path, r#"{"repo_slug": "c/d"}"#).unwrap();
     assert_eq!(store.load().repo_slug, "c/d");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn release_download_urls_must_belong_to_the_configured_repo() {
+    let slug = "Owner/Repo";
+    for ok in [
+        "https://github.com/owner/repo/releases/download/v1.0.0/App.exe",
+        "https://github.com/OWNER/REPO/releases/download/v1/a.zip",
+        "https://api.github.com/repos/owner/repo/releases/assets/12345",
+    ] {
+        assert!(validate_release_download_url(ok, slug).is_ok(), "{ok}");
+    }
+    for bad in [
+        "https://github.com/evil/repo/releases/download/v1/a.exe",
+        "https://github.com/owner/repo/archive/main.zip",
+        "https://github.com/owner/repo/releases/download/",
+        "https://github.com/owner/repo/releases/download/../../../evil/x/a.exe",
+        "https://api.github.com/repos/evil/repo/releases/assets/1",
+        "https://objects.githubusercontent.com/owner/repo/releases/download/v1/a.exe",
+        "http://github.com/owner/repo/releases/download/v1/a.exe",
+    ] {
+        assert!(validate_release_download_url(bad, slug).is_err(), "{bad}");
+    }
 }
