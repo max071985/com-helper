@@ -1,5 +1,8 @@
 # COM Board Diff
 
+> [!WARNING]
+> **Deprecated:** This branch preserves the legacy Python/Tkinter version of COM Board Diff for historical reference only and is no longer maintained. Active development has moved to the Rust + Tauri 2 + Svelte 5 implementation on [`main`](https://github.com/max071985/com-helper/tree/main).
+
 A simple, minimalistic Windows desktop tool for capturing serial (COM port) output from a **Known-Good** electrical board and comparing it side-by-side against a **Test Board**.
 
 ## Standalone Executable (No Python Required)
