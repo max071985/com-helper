@@ -1,36 +1,30 @@
-# Build a standalone single-file Windows executable (dist\COMBoardDiff.exe)
+# Build the Windows release: target\release\COMBoardDiff.exe (Rust + Tauri 2 + Svelte 5)
+# and the release bundle (release\COMBoardDiff\ and release\COMBoardDiff.zip).
 $ErrorActionPreference = "Stop"
+Set-Location -Path $PSScriptRoot
 
-python -m PyInstaller --version *> $null
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "PyInstaller is not installed. Run: python -m pip install pyinstaller"
-    exit 1
+foreach ($tool in @("cargo", "node", "npm")) {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        throw "$tool was not found on PATH. Install the Rust stable toolchain (rustup) and Node.js LTS."
+    }
 }
 
-if (-not (Test-Path "assets\app.ico")) {
-    Write-Host "Generating assets\app.ico..."
-    python scripts\make_icon.py
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not (Test-Path "ui\node_modules")) {
+    Write-Host "Installing UI dependencies (npm ci)..."
+    npm --prefix ui ci
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed (exit code $LASTEXITCODE)" }
 }
 
-Write-Host "Building dist\COMBoardDiff.exe..."
-python -m PyInstaller `
-    --noconfirm `
-    --clean `
-    --onefile `
-    --windowed `
-    --name COMBoardDiff `
-    --icon assets\app.ico `
-    --add-data "assets\app.ico;assets" `
-    --add-data "docs\scripting-guide.html;docs" `
-    --collect-data certifi `
-    --hidden-import serial.tools.list_ports_windows `
-    --hidden-import serial.win32 `
-    app.py
+$tauri = "ui\node_modules\.bin\tauri.cmd"
+if (-not (Test-Path $tauri)) {
+    throw "Tauri CLI not found at $tauri. Delete ui\node_modules and re-run."
+}
 
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Write-Host "Building target\release\COMBoardDiff.exe..."
+& $tauri build
+if ($LASTEXITCODE -ne 0) { throw "tauri build failed (exit code $LASTEXITCODE)" }
 
-$exe = Get-Item "dist\COMBoardDiff.exe"
+$exe = Get-Item "target\release\COMBoardDiff.exe"
 $sizeMb = [math]::Round($exe.Length / 1MB, 2)
 Write-Host "Build complete: $($exe.FullName) ($sizeMb MB)"
 
@@ -38,6 +32,7 @@ $releaseDir = "release\COMBoardDiff"
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 Copy-Item -Path $exe.FullName -Destination "$releaseDir\COMBoardDiff.exe" -Force
 Copy-Item -Path "docs\scripting-guide.html" -Destination "$releaseDir\Scripting Guide.html" -Force
+if (-not (Test-Path "$releaseDir\HOW_TO_USE.txt")) { throw "$releaseDir\HOW_TO_USE.txt is missing" }
 Compress-Archive -Path $releaseDir -DestinationPath "release\COMBoardDiff.zip" -Force
 
 $zip = Get-Item "release\COMBoardDiff.zip"

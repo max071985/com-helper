@@ -1,0 +1,25 @@
+[package]
+name = "comboard-core"
+description = "Script language, runner, diff engine, serial I/O and updater behind COM Board Diff"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+fancy-regex = "0.21.0"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+serialport = "4.10.1"
+sha2 = "0.11.0"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
+uuid = { version = "1.26.1", features = ["v4"] }
+zip = { version = "7.3.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+scraper = "0.29.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Devices_Communication", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_System_Registry"] }

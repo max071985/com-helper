@@ -1,19 +1,13 @@
-# Python
+# Python (tools/ and scripts/ still have helper scripts)
 __pycache__/
 *.py[cod]
-*$py.class
-.venv/
-venv/
-*.egg-info/
 
-# Tests
-.pytest_cache/
-
-# PyInstaller & release binaries
+# Release binaries (build/ and dist/ are leftovers of the old PyInstaller build)
 build/
 dist/
 release/*.zip
 release/COMBoardDiff/*.exe
+release/COMBoardDiff/*.html
 
 # Secrets & credentials
 .env
@@ -23,3 +17,9 @@ release/COMBoardDiff/*.exe
 *.pfx
 *.p12
 *.secret
+
+# Rust / Tauri / UI
+target/
+node_modules/
+ui/dist/
+src-tauri/gen/

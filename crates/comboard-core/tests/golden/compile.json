@@ -1,0 +1,328 @@
+[
+ {
+  "steps": [
+   {
+    "command": "ver",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "else"
+   }
+  ],
+  "error": {
+   "message": "@else without a matching @if.",
+   "step_index": 1
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if",
+    "arg": "\"x\""
+   },
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  ],
+  "error": {
+   "message": "@if is never closed — add an @end line after its block.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "repeat",
+    "arg": "abc"
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "end"
+   }
+  ],
+  "error": {
+   "message": "@repeat needs a whole number, got 'abc'.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "repeat",
+    "arg": "-2"
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "end"
+   }
+  ],
+  "error": {
+   "message": "@repeat cannot be negative.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "sleep",
+    "arg": "9999999999"
+   }
+  ],
+  "error": {
+   "message": "@sleep is too large (max 86400000).",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "until": "timeout"
+   }
+  ],
+  "error": {
+   "message": "@until can only look for text (timeout/empty make no sense while waiting).",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "expects": [
+     "regex \"(\""
+    ]
+   }
+  ],
+  "error": {
+   "message": "@expect: Invalid regex \"(\": missing ), unterminated subpattern at position 0.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "on_timeout": "bogus"
+   }
+  ],
+  "error": {
+   "message": "@on_timeout must be one of: fail, continue, stop.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if"
+   }
+  ],
+  "error": {
+   "message": "@if: Missing condition. Example: \"OK\"  or  contains \"ERROR\"  or  timeout",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "repeat",
+    "arg": " 3 "
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "break"
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "end"
+   }
+  ],
+  "ok": {
+   "next_branch": {},
+   "chain_end": {},
+   "loop_end": {
+    "0": 2
+   },
+   "loop_start": {
+    "2": 0
+   },
+   "break_target": {
+    "1": 2
+   },
+   "numbers": {
+    "0": 3
+   }
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "break"
+   }
+  ],
+  "error": {
+   "message": "@break can only be used inside a @repeat block.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "end"
+   }
+  ],
+  "error": {
+   "message": "@end without a matching @if or @repeat.",
+   "step_index": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if",
+    "arg": "\"a\""
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "repeat",
+    "arg": "1"
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "elif",
+    "arg": "\"b\""
+   }
+  ],
+  "error": {
+   "message": "@elif without a matching @if (inside a @repeat — close it with @end first).",
+   "step_index": 2
+  }
+ },
+ {
+  "steps": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if",
+    "arg": "\"a\""
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "else"
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "elif",
+    "arg": "\"b\""
+   }
+  ],
+  "error": {
+   "message": "@elif cannot come after @else in the same @if block.",
+   "step_index": 2
+  }
+ }
+]

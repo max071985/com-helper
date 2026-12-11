@@ -1,0 +1,131 @@
+/* Design tokens shared by every component. Light is the default; dark via [data-theme="dark"]. */
+:root {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --gap: 8px;
+
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --border: #dde1e7;
+  --border-strong: #c5ccd6;
+  --text: #1b2430;
+  --text-muted: #5d6877;
+  --text-faint: #8a94a3;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --accent-soft: #dbe7fe;
+  --ok: #15803d;
+  --ok-soft: #dcfce7;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --danger: #c2261d;
+  --danger-soft: #fee2e2;
+  --rec: #dc2626;
+  /* diff rows */
+  --diff-equal: transparent;
+  --diff-replace: #fff4d6;
+  --diff-delete: #fde4e4;
+  --diff-insert: #ddf6e4;
+  --diff-hl-del: #f6b3b3;
+  --diff-hl-ins: #9fe3b3;
+  --diff-hl-rep: #ffd36b;
+  --gutter: #8a94a3;
+  --shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0f1318;
+  --surface: #171c23;
+  --surface-2: #1e252e;
+  --border: #2b333e;
+  --border-strong: #3a4452;
+  --text: #e5e9ef;
+  --text-muted: #a3adba;
+  --text-faint: #6f7a88;
+  --accent: #5b8cff;
+  --accent-text: #0b1020;
+  --accent-soft: #1d2b4d;
+  --ok: #4ade80;
+  --ok-soft: #12321f;
+  --warn: #fbbf24;
+  --warn-soft: #3a2c0c;
+  --danger: #f87171;
+  --danger-soft: #3c1616;
+  --rec: #f87171;
+  --diff-replace: #3a3214;
+  --diff-delete: #3e1c1c;
+  --diff-insert: #163222;
+  --diff-hl-del: #7a2b2b;
+  --diff-hl-ins: #1f6b3d;
+  --diff-hl-rep: #7a6116;
+  --gutter: #6f7a88;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: var(--fs-md)/1.4 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+#app { height: 100%; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) { background: var(--surface-2); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+button.danger { color: var(--danger); }
+button.rec { color: var(--rec); font-weight: 600; }
+button.rec.active { background: var(--rec); border-color: var(--rec); color: #fff; }
+button.ghost { border-color: transparent; background: transparent; }
+
+input[type="text"], input[type="number"], input:not([type]), select, textarea {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+}
+input:focus, select:focus, textarea:focus, button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+textarea, .mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
+label { user-select: none; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text-muted); font-size: var(--fs-xs);
+}
+.chip .dot { width: 7px; height: 7px; border-radius: 50%; }
+.badge-pass { background: var(--ok-soft); color: var(--ok); }
+.badge-fail { background: var(--danger-soft); color: var(--danger); }
+.badge-warn { background: var(--warn-soft); color: var(--warn); }
+.badge-info { background: var(--accent-soft); color: var(--accent); }
+.muted { color: var(--text-muted); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid var(--surface); }
+::-webkit-scrollbar-track { background: transparent; }
