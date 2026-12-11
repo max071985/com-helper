@@ -4,30 +4,32 @@ COM Board Diff — Quick Start Guide
 How to Run
 ----------
 1. Double-click COMBoardDiff.exe to open the program.
-   (No Python or extra installation is required.)
+   (No installer is needed. It uses the Microsoft Edge WebView2 runtime,
+   which is already present on Windows 10 and 11.)
 2. If Windows SmartScreen shows "Windows protected your PC" for an
    unrecognized app, click "More info" -> "Run anyway".
 
 How to Compare Two Boards
 -------------------------
 1. Select your COM port and baud rate (default: 115200) in the top bar.
-   Click "Serial" if you need to change data bits, parity, stop bits,
-   flow control, CLI line ending (EOL), or Local echo.
-2. Plug in your Known-Good board, click "Record" on the left pane
-   (1. Known-Good Board), and click "Stop" when the log finishes.
-3. Plug in the board to test, click "Record" on the right pane
-   (2. Test Board), and click "Stop" when the log finishes.
+   Set the "Line ending" and "Local echo" next to it, and click
+   "Advanced" if you need to change data bits, parity, stop bits or
+   flow control.
+2. Plug in your Known-Good board, click "● Record" on the left pane
+   (Known-Good Board), and click "■ Stop" when the log finishes.
+3. Plug in the board to test, click "● Record" on the right pane
+   (Test Board), and click "■ Stop" when the log finishes.
 
 CLI Commands, Workflows & Unit Tests
 ------------------------------------
 - Per-Board CLI    : When connected, type CLI commands into the ">" bar
   at the bottom of either board pane and press Enter or click "Send"
   (automatically disabled when disconnected). Use Up / Down for history.
-- Record & Replay  : Click "Record" on 1. Known-Good Board, send your CLI
-  commands, then click "Stop". Click "Save Recorded..." to save the
+- Record & Replay  : Click "● Record" on Known-Good Board, send your CLI
+  commands, then click "■ Stop". Click "Save Recorded…" to save the
   commands and expected outputs as a named custom workflow.
-- Build & Edit     : Click "Steps" to view, add, edit, reorder, or
-  import/export workflow commands, or open "Script Editor..." to bulk-edit
+- Build & Edit     : Click "Steps ▾" to view, add, edit, reorder, or
+  import/export workflow commands, or open "Script Editor…" to bulk-edit
   them as a script.
 - Smart Scripts    : Scripts can wait for the board and react to it:
     @until "> "         finish a command when this text appears
@@ -37,14 +39,14 @@ CLI Commands, Workflows & Unit Tests
     @repeat 10 / @break           loops and retries
     @expect "OK"        extra pass/fail check on a command
   The Script Editor has Snippets, a Pattern Tester, a Quick Reference,
-  "Check Script" and "Dry Run" (simulate the board, no hardware needed).
-  After a run, "Run Trace..." shows every wait and decision.
+  "✓ Check Script" and "▶ Dry Run…" (simulate the board, no hardware needed).
+  After a run, "Run Trace…" shows every wait and decision.
   Illustrated guide with worked examples: click "? Scripting Guide",
   or open "Scripting Guide.html" next to this file.
-- Run & Unit Test  : Click "Run on Good" to capture/update the Known-Good
-  baseline, then connect your Test Board and click "Run Test (DUT)" to
+- Run & Unit Test  : Click "▶ Run on Good" to capture/update the Known-Good
+  baseline, then connect your Test Board and click "▶ Run Test (DUT)" to
   replay the exact commands and verify per-step PASS/FAIL outputs. Use
-  "Export Report..." to save a plain-text test report.
+  "Export Report…" (Steps menu) to save a plain-text test report.
 
 Reading the Comparison
 ----------------------
@@ -52,11 +54,18 @@ Reading the Comparison
   are highlighted in brighter yellow).
 - Red highlight    : Line present in Known-Good, missing from Test Board.
 - Blue highlight   : Extra line printed by Test Board.
-- Filters          : Use "Diffs only", "Ignore timestamps", or
+- Filters          : Use "Differences only", "Ignore timestamps", or
   "Ignore whitespace" to focus on meaningful differences.
-- Navigation       : Use the Up / Down arrows to jump between differences.
-- Files            : Use Load, Save, or Export Diff... to save logs or
+- Navigation       : Use the ‹ / › buttons to jump between differences.
+- Files            : Use Load…, Save…, Paste or Export Diff… to load/save logs or
   a unified diff report.
 - Updates          : Click "Updates" in the top-right bar to fetch new
   versions from https://github.com/max071985/com-helper/releases,
-  download a release, or install & restart COMBoardDiff.exe.
+  download a release, or "Install & Restart".
+
+Where Your Data Is Stored
+-------------------------
+- Workflows and settings : %APPDATA%\COMBoardDiff\workflows.json and
+  settings.json
+- Downloaded updates     : %LOCALAPPDATA%\COMBoardDiff\updates
+- Scripting Guide copy   : %LOCALAPPDATA%\COMBoardDiff\Scripting Guide.html

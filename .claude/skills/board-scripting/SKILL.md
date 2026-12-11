@@ -1,6 +1,6 @@
 ---
 name: board-scripting
-description: Write, debug or explain COM Board Diff workflow scripts (serial board CLI automation with @until/@idle/@timeout waits, @if/@elif/@else/@repeat control flow, @expect checks), or change the script language, its runner or its docs (workflow_engine.py, script_conditions.py, script_helper.py, docs/scripting-guide.html).
+description: Write, debug or explain COM Board Diff workflow scripts (serial board CLI automation with @until/@idle/@timeout waits, @if/@elif/@else/@repeat control flow, @expect checks), or change the script language, its runner or its docs (crates/comboard-core/src/conditions.rs, crates/comboard-core/src/workflow/, ui/src/lib/script-help.ts, docs/scripting-guide.html).
 ---
 
 # Board scripting: language spec and maintenance map
@@ -31,7 +31,7 @@ The human guide is `docs/scripting-guide.html` (visual, not for agents). This fi
 - `dur` = int ms or `Nms` / `Ns` / `Nm` / decimals (`1.5s`), at most 24h.
 - Blocks must be balanced. `@elif`/`@else` after `@else` is an error. `@break` outside `@repeat` is an error. There are no variables, no goto, and no inline comments.
 
-## Conditions (`script_conditions.py`)
+## Conditions (`conditions.rs`)
 `cond := term ((and|or) term)*` (no mixing and/or) · `term := not* atom` · atom: `"txt"` | `'txt'` | `contains X` | `regex "re"` (alias `matches`; re.MULTILINE; `(?i)` for case-insensitive) | `value "re" OP num` (OP `< <= > >= == != =`, may be glued e.g. `>3.3`; uses the last match; group 1 if any, else the whole match; first number inside) | `timeout` | `empty` (whitespace only) | bareword = contains. Contains is case-sensitive. Inside quotes only `\"`/`\'` is an escape; other backslashes are literal.
 
 ## Results
@@ -72,14 +72,14 @@ version
 - Mixed and/or (nest `@if`).
 
 ## Code map
-- `script_conditions.py`: tokenizer, `parse_condition`, `Condition.evaluate/explain`, `explain_condition`.
-- `workflow_engine.py`:
-  - `WorkflowStep` (kind, arg, until, idle_ms, timeout_ms, on_timeout, expects, compare, has_baseline; `copy()`; JSON omits defaults) and `Workflow.script_text`;
-  - `parse_script_text` (line errors as `ScriptError` with `.line`), `format_script_text` (must round-trip), `compile_program` (jump tables; `ScriptError.step_index`);
-  - `WorkflowRunner` (tick-driven, injectable clock; modes baseline/test/check; `RunRecord`; trace), `evaluate_run`, `DryRunSession`, `carry_over_baselines`;
-  - constants `DEFAULT_*`, `UNTIL_SETTLE_*`, `MAX_*`. Schema version 2.
-- `script_helper.py`: `ScriptEditorDialog` (check, Snippets `SNIPPETS`, Pattern Tester, `QUICK_REFERENCE`, Dry Run), `DryRunDialog`, `open_guide`.
-- `app.py`: the runner loop (`_poll_serial_queue` every 40ms → `_handle_runner_action`), Steps tree, `open_script_editor`, `open_scripting_guide`.
+- `crates/comboard-core/src/conditions.rs`: tokenizer, `parse_condition`, `Condition::evaluate/explain/describe`, `normalize_output`.
+- `crates/comboard-core/src/workflow/`:
+  - `model.rs`: `WorkflowStep` (kind, arg, until, idle_ms, timeout_ms, on_timeout, expects, compare, has_baseline; JSON omits defaults), `Workflow`, constants `DEFAULT_*`, `UNTIL_SETTLE_*`, `MAX_*`, schema version 2;
+  - `script.rs`: `parse_script_text` (line errors as `ScriptError` with line), `format_script_text` (must round-trip), `compile_program` (jump tables; `ScriptError` step index), `carry_over_baselines`;
+  - `run.rs`: `WorkflowRunner` (tick-driven, injectable clock; modes baseline/test/check; `RunRecord`; trace), `evaluate_run`, `DryRunSession`, `format_test_report`;
+  - `store.rs`: workflows.json persistence.
+- `ui/src/components/dialogs/ScriptEditor.svelte` (check, Snippets, Pattern Tester, Quick Reference, Dry Run), `DryRunDialog.svelte`, `ui/src/lib/script-help.ts` (`SNIPPETS`, `QUICK_REFERENCE`).
+- `crates/comboard-core/src/session.rs`: the runner loop (`Session::poll`, called every 40ms by the `session-poll` thread in `src-tauri/src/main.rs`; `src-tauri/src/state.rs` `poll_and_emit` forwards the events to the UI), board I/O and the Steps/workflow state. `ui/src/lib/state.svelte.ts` holds the UI side (Steps panel, `openScriptEditor`, `openGuide`).
 
 ## When changing the language, update together
-engine + parser + `format_script_text` round-trip → `QUICK_REFERENCE` and `SNIPPETS` → `docs/scripting-guide.html` (every `.ex .run` needs `data-sent` JSON + `data-verdict`, and `pre.reply[data-cmd][data-n][data-at]`) → this file → tests. `pytest tests/test_scripting.py tests/test_guide.py` replays every guide example through the runner and parses the snippets, the quick reference and the blocks here.
+engine + parser + `format_script_text` round-trip → `QUICK_REFERENCE` and `SNIPPETS` → `docs/scripting-guide.html` (every `.ex .run` needs `data-sent` JSON + `data-verdict`, and `pre.reply[data-cmd][data-n][data-at]`) → this file → tests. `cargo test -p comboard-core --test guide` (`crates/comboard-core/tests/guide.rs`) replays every guide example through the runner and parses the snippets, the quick reference and the blocks here.

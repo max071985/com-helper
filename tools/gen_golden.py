@@ -2,10 +2,13 @@
 
 The Rust port (crates/comboard-core) must reproduce every value recorded here.
 This script needs the Python sources (diff_engine.py, script_conditions.py,
-workflow_engine.py, updater.py), which were removed after the port; it is kept
+workflow_engine.py, updater.py), which were removed after commit 03dddcc; it is kept
 for reference. The JSON files in crates/comboard-core/tests/golden are the spec.
 
-Run from the repository root:  python tools/gen_golden.py
+To regenerate the goldens, run it from a checkout of commit 03dddcc, e.g.
+`git worktree add ../py 03dddcc`, then copy this script into ../py/tools/.
+
+Run from the repository root of that checkout:  python tools/gen_golden.py
 """
 
 from __future__ import annotations
