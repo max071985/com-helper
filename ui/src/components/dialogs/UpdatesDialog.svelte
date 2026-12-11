@@ -20,7 +20,7 @@
   let { open, initial, onChecked, onClose }: Props = $props();
 
   let result = $state<UpdateCheckResult | null>(null);
-  let settings = $state<UpdateSettings>({ repo_slug: "", include_prereleases: false, check_on_startup: true });
+  let settings = $state<UpdateSettings>({ repo_slug: "", include_prereleases: false, check_on_startup: false });
   let checking = $state(false);
   let error = $state("");
   let info = $state("");
