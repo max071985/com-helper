@@ -224,3 +224,40 @@ fn value_uses_last_match_and_group() {
     assert!(cond.evaluate("T=40\nT=60", false, false));
     assert!(!cond.evaluate("no temp", false, false));
 }
+
+/// UI labels and messages the guide quotes; they must appear verbatim in the Svelte UI.
+const UI_TEXTS: &[&str] = &[
+    "? Scripting Guide",
+    "Script Editor…",
+    "✓ Check Script",
+    "▶ Dry Run…",
+    "Apply Script",
+    "▶ Run on Good",
+    "▶ Run Test (DUT)",
+    "Run Trace…",
+    "● Record",
+    "■ Stop",
+    "Save Recorded…",
+    "Snippets",
+    "Insert at Cursor",
+    "Pattern Tester",
+    "Ignore timestamps",
+    "Board Says Nothing",
+    "✓ Script OK — ",
+    "✓ TRUE — this condition matches the sample",
+    "It waits: ",
+    "Type what the board would print:",
+];
+
+#[test]
+fn guide_quotes_real_ui_texts() {
+    let ui = repo_root().join("ui").join("src");
+    let mut all = String::new();
+    for p in walk(&ui) {
+        if p.extension().is_some_and(|e| e == "svelte" || e == "ts") {
+            all.push_str(&std::fs::read_to_string(p).unwrap());
+        }
+    }
+    let missing: Vec<_> = UI_TEXTS.iter().filter(|t| !all.contains(**t)).collect();
+    assert!(missing.is_empty(), "the UI no longer shows these texts the guide quotes: {missing:?}");
+}

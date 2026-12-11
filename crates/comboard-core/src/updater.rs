@@ -281,7 +281,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
     compare_versions(remote, current).is_some_and(|c| c > 0)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,
     pub download_url: String,

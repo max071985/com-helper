@@ -1,4 +1,72 @@
-<!-- STUB — owned by the main-window agent. -->
-<script lang="ts"></script>
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { app } from "./lib/state.svelte";
+  import ConnectionBar from "./components/main/ConnectionBar.svelte";
+  import DiffBar from "./components/main/DiffBar.svelte";
+  import LogPane from "./components/main/LogPane.svelte";
+  import StatusBar from "./components/main/StatusBar.svelte";
+  import WorkflowBar from "./components/main/WorkflowBar.svelte";
+  import WorkflowPanel from "./components/main/WorkflowPanel.svelte";
+  import ScriptEditor from "./components/dialogs/ScriptEditor.svelte";
+  import TraceDialog from "./components/dialogs/TraceDialog.svelte";
+  import UpdatesDialog from "./components/dialogs/UpdatesDialog.svelte";
 
-<main>COM Board Diff</main>
+  let good: LogPane | undefined = $state();
+  let test: LogPane | undefined = $state();
+
+  onMount(() => { void app.init(); });
+
+  // Persist UI preferences (debounced inside scheduleSave).
+  $effect(() => { app.scheduleSave(app.uiSettings()); });
+
+  // In aligned diff mode both panes scroll together.
+  function sync(from: "good" | "test", top: number) {
+    if (!app.showAligned) return;
+    (from === "good" ? test : good)?.setScrollTop(top);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void app.saveCurrent();
+    } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      app.jumpHunk(e.key === "ArrowDown" ? 1 : -1);
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="app">
+  {#if !app.inTauri}
+    <div class="banner" role="alert">Running in a plain browser: no backend is attached, so the UI is shown with empty data. Launch it through Tauri for the real app.</div>
+  {/if}
+  <div class="top">
+    <ConnectionBar />
+    <WorkflowBar />
+    {#if app.panelOpen}<WorkflowPanel />{/if}
+    <DiffBar />
+  </div>
+  <div class="panes">
+    <LogPane bind:this={good} slot="good" title="Known-Good Board" subtitle="Reference" onscrolltop={(t) => sync("good", t)} />
+    <LogPane bind:this={test} slot="test" title="Test Board" subtitle="Device under test" onscrolltop={(t) => sync("test", t)} />
+  </div>
+  <StatusBar />
+</div>
+
+<UpdatesDialog open={app.updatesOpen} initial={app.updateResult}
+  onChecked={(r) => (app.updateResult = r)} onClose={() => (app.updatesOpen = false)} />
+<TraceDialog open={app.traceOpen} title={`Run Trace — ${app.lastResult?.workflow_name ?? (app.wfName || "workflow")}`}
+  lines={app.lastTrace} onClose={() => (app.traceOpen = false)} />
+{#if app.editorWorkflow}
+  <ScriptEditor open={app.editorOpen} workflow={app.editorWorkflow} script={app.editorScript} defaultWait={500}
+    onApply={(text, steps) => app.applyScript(text, steps)} onClose={() => (app.editorOpen = false)} />
+{/if}
+
+<style>
+  .app { height: 100%; display: flex; flex-direction: column; }
+  .top { display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 0; flex: none; }
+  .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; }
+  .banner { padding: 6px 12px; background: var(--warn-soft); color: var(--warn); font-size: var(--fs-sm); border-bottom: 1px solid var(--border); }
+</style>

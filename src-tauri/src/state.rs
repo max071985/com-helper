@@ -1,0 +1,79 @@
+//! Managed application state shared by the commands and the polling thread.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use comboard_core::demo::DemoPorts;
+use comboard_core::serial::SystemPorts;
+use comboard_core::session::{Session, SessionEvent};
+use comboard_core::updater::SettingsStore;
+use comboard_core::workflow::DryRunSession;
+use comboard_core::workflow::store::WorkflowStore;
+use tauri::{AppHandle, Emitter};
+
+/// Everything the commands share.
+pub struct AppState {
+    session: Mutex<Session>,
+    /// The board-less dry run in progress or last finished.
+    pub dry_run: Mutex<Option<DryRunSession>>,
+    /// Set by `cancel_download`, polled by the downloader.
+    pub cancel: AtomicBool,
+    /// `settings.json` (update and UI preferences).
+    pub settings: SettingsStore,
+    /// `workflows.json`.
+    pub store: WorkflowStore,
+    /// Whether the simulated `DEMO` board is offered.
+    pub demo: bool,
+    clock: Instant,
+}
+
+impl AppState {
+    /// State for the default `%APPDATA%\COMBoardDiff` files.
+    pub fn new(demo: bool) -> Self {
+        let store = WorkflowStore::default();
+        let opener: Box<dyn comboard_core::serial::PortOpener> = if demo { Box::new(DemoPorts) } else { Box::new(SystemPorts) };
+        Self {
+            session: Mutex::new(Session::new(opener, store.clone(), demo)),
+            dry_run: Mutex::new(None),
+            cancel: AtomicBool::new(false),
+            settings: SettingsStore::default(),
+            store,
+            demo,
+            clock: Instant::now(),
+        }
+    }
+
+    /// Monotonic seconds since start.
+    pub fn now(&self) -> f64 {
+        self.clock.elapsed().as_secs_f64()
+    }
+
+    /// The session, tolerating a poisoned lock (a panicked command must not brick the app).
+    pub fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run `f` on the session, then forward the events it produced to the UI.
+    pub fn with_session<T>(&self, app: &AppHandle, f: impl FnOnce(&mut Session, f64) -> T) -> T {
+        let (out, events) = {
+            let mut s = self.session();
+            let out = f(&mut s, self.now());
+            (out, s.take_events())
+        };
+        emit_all(app, events);
+        out
+    }
+
+    /// One 40 ms tick: serial data, runner timers, and event delivery.
+    pub fn poll_and_emit(&self, app: &AppHandle) {
+        let events = self.session().poll(self.now());
+        emit_all(app, events);
+    }
+}
+
+fn emit_all(app: &AppHandle, events: Vec<SessionEvent>) {
+    for event in events {
+        let _ = app.emit(event.name(), event.payload());
+    }
+}

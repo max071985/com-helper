@@ -208,6 +208,10 @@ export interface RunState {
 export interface RecordedInfo {
   count: number;
   commands: string[];
+  /** The recorded steps (real waits, expected outputs, has_baseline true) — replayable as-is. */
+  steps: WorkflowStep[];
+  /** RecordedSession.line_ending (the line ending active when recording started). */
+  line_ending: string;
 }
 
 export interface SessionSnapshot {
