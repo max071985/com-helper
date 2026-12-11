@@ -57,7 +57,7 @@ def py_text_cases() -> dict:
         "splitlines": [[s, s.splitlines()] for s in samples],
         "strip": [[s, s.strip()] for s in samples],
         "split_ws": [[s, s.split()] for s in samples],
-        "format_g": [[f, f"{f:g}"] for f in floats],
+        "format_g": [[f if f == f and abs(f) != float("inf") else repr(f), f"{f:g}"] for f in floats],
         "round": [[f, round(f)] for f in rounds],
         "repr": [[s, repr(s)] for s in reprs],
         "float": [[s, _try(lambda s=s: float(s))] for s in pyfloats],
