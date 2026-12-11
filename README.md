@@ -29,12 +29,19 @@ python app.py
 3. **Record Actions & Replay as Custom Workflow**:
    - Click **● Record** on **1. Known-Good Board**, run your CLI commands in the board's terminal, then click **■ Stop**.
    - Click **Save Recorded…** to name and save the recorded command sequence and expected outputs as a reusable custom workflow.
-   - Click **Steps ▾** to view, add, edit, reorder, import/export, or bulk-edit commands in the **Script Editor…** (supports `# comments` and `@wait <ms>`).
-4. **Run Scripts & Unit Tests**:
+   - Click **Steps ▾** to view, add, edit, reorder, import/export, or bulk-edit commands in the **Script Editor…**.
+4. **Automate with Scripts**: scripts can wait for the board and react to its output:
+   - `@until "> "` finishes a command as soon as the text appears. `@idle 500` waits until the board goes quiet. `@timeout 10m` is the limit for long pipelines.
+   - `@if` / `@elif` / `@else` / `@end` branch on the last command's output. `@repeat N` / `@break` loop and retry.
+   - `@expect`, `@nocompare`, `@fail` and `@stop` decide pass/fail beyond the Known-Good diff.
+   - The Script Editor has **Snippets**, a **Pattern Tester**, a **Quick Reference**, **✓ Check Script**, and a **▶ Dry Run** that simulates the board. After a run, **Run Trace…** shows every wait and decision.
+   - Illustrated beginner guide with worked examples: [docs/scripting-guide.html](docs/scripting-guide.html). In the app, click **? Scripting Guide** to open it in your browser.
+   - For AI agents: the compact language spec is the Claude Code skill [.claude/skills/board-scripting/SKILL.md](.claude/skills/board-scripting/SKILL.md).
+5. **Run Scripts & Unit Tests**:
    - Click **▶ Run on Good** to execute a workflow on the Known-Good board and capture/update its baseline outputs.
    - Plug in the device under test and click **▶ Run Test (DUT)** to replay the exact commands and run per-step unit tests against the Known-Good baseline, with PASS/FAIL badges, step diff inspection, and **Export Report…**.
-5. **Capture & Compare Logs**: You can also record passive boot logs or **Load**, **Save**, **Paste** (right-click), or **Export Diff…** without a connected board. Differences are highlighted side-by-side with inline character diffs, summary counts, Prev/Next navigation (`▲` / `▼`), and optional **Diffs only** / **Ignore timestamps** / **Ignore whitespace** filters.
-6. **Check for Updates**: Click **Updates** in the top-right bar to fetch releases from [max071985/com-helper](https://github.com/max071985/com-helper/releases), view release notes, download new versions, or install & restart when running the packaged `COMBoardDiff.exe`.
+6. **Capture & Compare Logs**: You can also record passive boot logs or **Load**, **Save**, **Paste** (right-click), or **Export Diff…** without a connected board. Differences are highlighted side-by-side with inline character diffs, summary counts, Prev/Next navigation (`▲` / `▼`), and optional **Diffs only** / **Ignore timestamps** / **Ignore whitespace** filters.
+7. **Check for Updates**: Click **Updates** in the top-right bar to fetch releases from [max071985/com-helper](https://github.com/max071985/com-helper/releases), view release notes, download new versions, or install & restart when running the packaged `COMBoardDiff.exe`.
 
 ## Publishing a Release
 

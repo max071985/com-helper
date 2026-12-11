@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('assets/app.ico', 'assets')]
+datas = [('assets/app.ico', 'assets'), ('docs/scripting-guide.html', 'docs')]
 datas += collect_data_files('certifi')
 
 

@@ -29,20 +29,34 @@ from serial_manager import (
     SerialManager,
     list_serial_ports,
 )
+from script_helper import (
+    ScriptEditorDialog,
+    open_guide,
+    show_text_window,
+)
 from workflow_engine import (
     DEFAULT_WAIT_MS,
     RecordedSession,
+    RunRecord,
     RunnerAction,
+    ScriptError,
     SessionRecorder,
     Workflow,
     WorkflowRunner,
     WorkflowStep,
     WorkflowStore,
     WorkflowTestResult,
-    evaluate_workflow_results,
+    carry_over_baselines,
+    compile_program,
+    describe_wait,
+    describe_wait_long,
+    evaluate_run,
     format_script_text,
     format_test_report,
     parse_script_text,
+    script_matches_steps,
+    step_depths,
+    step_display_text,
 )
 from updater import (
     ALLOWED_WEB_HOSTS,
@@ -165,10 +179,14 @@ class BoardDiffApp:
         self.recorded_session: RecordedSession | None = None
         self.runner = WorkflowRunner()
         self.last_test_result: WorkflowTestResult | None = None
-        self._last_actual_outputs: list[str] | None = None
+        self._last_run_record: RunRecord | None = None
         self._last_tested_workflow: Workflow | None = None
+        self._last_run_trace: list[str] = []
+        self._script_editor: ScriptEditorDialog | None = None
+        self._script_editor_target: str | None = None  # workflow id the open editor belongs to
 
         self._editing_steps: list[WorkflowStep] = []
+        self._editing_script_text: str = ""
         self._editing_workflow_id: str | None = None
         self._workflow_label_map: dict[str, str] = {}
         self._cmd_history: dict[Literal["good", "test"], list[str]] = {"good": [], "test": []}
@@ -522,6 +540,14 @@ class BoardDiffApp:
         )
         self.workflow_panel_btn.pack(side=tk.LEFT, padx=(0, 4))
 
+        self.guide_btn = ttk.Button(
+            card,
+            text="? Scripting Guide",
+            style="Small.TButton",
+            command=lambda: self.open_scripting_guide(),
+        )
+        self.guide_btn.pack(side=tk.LEFT, padx=(0, 4))
+
         self.new_workflow_btn = ttk.Button(
             card,
             text="+ New",
@@ -628,19 +654,21 @@ class BoardDiffApp:
         )
         self.steps_tree.heading("num", text="#")
         self.steps_tree.heading("command", text="Command")
-        self.steps_tree.heading("wait", text="Wait (ms)")
+        self.steps_tree.heading("wait", text="Wait")
         self.steps_tree.heading("baseline", text="Baseline")
         self.steps_tree.heading("status", text="Test")
 
         self.steps_tree.column("num", width=36, anchor=tk.CENTER, stretch=False)
         self.steps_tree.column("command", width=260, anchor=tk.W, stretch=True)
-        self.steps_tree.column("wait", width=75, anchor=tk.CENTER, stretch=False)
+        self.steps_tree.column("wait", width=120, anchor=tk.CENTER, stretch=False)
         self.steps_tree.column("baseline", width=85, anchor=tk.CENTER, stretch=False)
         self.steps_tree.column("status", width=80, anchor=tk.CENTER, stretch=False)
 
         self.steps_tree.tag_configure("step_pass", background="#DCFCE7", foreground="#166534")
         self.steps_tree.tag_configure("step_fail", background="#FEE2E2", foreground="#991B1B")
         self.steps_tree.tag_configure("step_run", background="#DBEAFE", foreground="#1D4ED8")
+        self.steps_tree.tag_configure("step_skip", background="#F1F5F9", foreground="#94A3B8")
+        self.steps_tree.tag_configure("step_control", foreground="#1D4ED8")
         self.steps_tree.bind("<<TreeviewSelect>>", lambda _e: self._on_step_selected())
 
         tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self.steps_tree.yview)
@@ -695,6 +723,14 @@ class BoardDiffApp:
             command=self.export_test_report,
         )
         self.export_report_btn.pack(side=tk.RIGHT)
+
+        self.trace_btn = ttk.Button(
+            insp_hdr,
+            text="Run Trace…",
+            style="Small.TButton",
+            command=self.show_run_trace,
+        )
+        self.trace_btn.pack(side=tk.RIGHT, padx=(0, 4))
 
         self.step_detail_badge_lbl = tk.Label(
             insp_hdr,
@@ -1374,6 +1410,7 @@ class BoardDiffApp:
         self.export_report_btn.configure(
             state=tk.NORMAL if self.last_test_result is not None else tk.DISABLED
         )
+        self.trace_btn.configure(state=tk.NORMAL if self._last_run_trace else tk.DISABLED)
 
     def _on_cli_return(self, slot: Literal["good", "test"]) -> str:
         self.send_board_command(slot)
@@ -1523,17 +1560,14 @@ class BoardDiffApp:
 
         if (
             self._last_tested_workflow is not None
-            and self._last_actual_outputs is not None
+            and self._last_run_record is not None
             and not self.runner.is_running
         ):
-            prev_aborted = self.last_test_result.aborted if self.last_test_result else False
-            prev_reason = self.last_test_result.abort_reason if self.last_test_result else ""
-            self.last_test_result = evaluate_workflow_results(
+            # Re-evaluate from the full run record so timeouts / @expect / @fail errors survive.
+            self.last_test_result = evaluate_run(
                 self._last_tested_workflow,
-                self._last_actual_outputs,
+                self._last_run_record,
                 options=opts,
-                aborted=prev_aborted,
-                abort_reason=prev_reason,
             )
             self._apply_test_result_to_ui(self.last_test_result, auto_select=False)
 
@@ -1798,23 +1832,15 @@ class BoardDiffApp:
 
     def _load_selected_into_editor(self) -> None:
         self.last_test_result = None
-        self._last_actual_outputs = None
+        self._last_run_record = None
         self._last_tested_workflow = None
 
         if self.selected_workflow_key == "__recorded__" and self.recorded_session is not None:
             self._editing_workflow_id = None
             self.wf_name_var.set("Recorded Workflow")
             self.wf_desc_var.set("")
-            self._editing_steps = [
-                WorkflowStep(
-                    command=s.command,
-                    wait_ms=s.wait_ms,
-                    expected_output=s.expected_output,
-                    line_ending=s.line_ending,
-                    note=s.note,
-                )
-                for s in self.recorded_session.steps
-            ]
+            self._editing_steps = [s.copy() for s in self.recorded_session.steps]
+            self._editing_script_text = ""
             self._update_workflow_status(
                 f"Recorded ({len(self._editing_steps)} steps)", "#DBEAFE", "#1E40AF"
             )
@@ -1824,16 +1850,8 @@ class BoardDiffApp:
                 self._editing_workflow_id = wf.id
                 self.wf_name_var.set(wf.name)
                 self.wf_desc_var.set(wf.description)
-                self._editing_steps = [
-                    WorkflowStep(
-                        command=s.command,
-                        wait_ms=s.wait_ms,
-                        expected_output=s.expected_output,
-                        line_ending=s.line_ending,
-                        note=s.note,
-                    )
-                    for s in wf.steps
-                ]
+                self._editing_steps = [s.copy() for s in wf.steps]
+                self._editing_script_text = wf.script_text
                 if wf.has_baseline:
                     self._update_workflow_status(
                         f"Baseline ready ({len(wf.steps)} steps)", "#E2E8F0", TEXT_PRIMARY
@@ -1847,6 +1865,7 @@ class BoardDiffApp:
                 self.wf_name_var.set("")
                 self.wf_desc_var.set("")
                 self._editing_steps = []
+                self._editing_script_text = ""
                 self._update_workflow_status("No workflow selected", "#E2E8F0", TEXT_PRIMARY)
 
         self._refresh_steps_tree()
@@ -1862,23 +1881,37 @@ class BoardDiffApp:
             self.steps_tree.delete(item)
 
         step_results = self.last_test_result.step_results if self.last_test_result else None
+        depths = step_depths(self._editing_steps)
         for idx, step in enumerate(self._editing_steps):
-            has_exp = "Yes" if step.expected_output else "—"
-            tag: tuple[str, ...] = ()
-            status_txt = "—"
+            if step.is_command:
+                has_exp = "Yes" if step.expected_output else "—"
+                if not step.compare:
+                    has_exp = "not compared"
+                status_txt = "—"
+                tag: tuple[str, ...] = ()
+            else:
+                has_exp = ""
+                status_txt = ""
+                tag = ("step_control",)
             if active_step_idx is not None and idx == active_step_idx:
                 status_txt = "RUN"
                 tag = ("step_run",)
             elif step_results is not None and idx < len(step_results):
                 res = step_results[idx]
-                status_txt = "PASS" if res.passed else "FAIL"
-                tag = ("step_pass",) if res.passed else ("step_fail",)
+                if res.skipped:
+                    if step.is_command:
+                        status_txt = "SKIP"
+                        tag = ("step_skip",)
+                elif res.counted:
+                    status_txt = "PASS" if res.passed else "FAIL"
+                    tag = ("step_pass",) if res.passed else ("step_fail",)
 
+            label = "\u2003" * (2 * depths[idx]) + step_display_text(step)
             self.steps_tree.insert(
                 "",
                 tk.END,
                 iid=str(idx),
-                values=(idx + 1, step.command, step.wait_ms, has_exp, status_txt),
+                values=(idx + 1, label, describe_wait(step), has_exp, status_txt),
                 tags=tag,
             )
 
@@ -1899,15 +1932,74 @@ class BoardDiffApp:
         if idx is None:
             return
         step = self._editing_steps[idx]
-        self.step_cmd_var.set(step.command)
+        self.step_cmd_var.set(step_display_text(step))
         self.step_wait_var.set(str(step.wait_ms))
         self.step_note_var.set(step.note)
 
+        res = None
         if self.last_test_result is not None and idx < len(self.last_test_result.step_results):
             res = self.last_test_result.step_results[idx]
-            self._render_step_inspector(res.command, res.expected_output, res.actual_output, res.passed, res.error)
+
+        if not step.is_command:
+            self._render_control_inspector(idx, step, res)
+            return
+        if res is not None and res.skipped:
+            self._render_step_inspector(
+                step_display_text(step),
+                step.expected_output,
+                "",
+                None,
+                None,
+                badge=("SKIPPED — not run (branch not taken)", "#F1F5F9", "#475569"),
+                wait_info=describe_wait_long(step),
+            )
+        elif res is not None:
+            self._render_step_inspector(
+                res.command,
+                res.expected_output,
+                res.actual_output,
+                res.passed,
+                res.error,
+                wait_info=describe_wait_long(step),
+                compared=res.compared,
+            )
         else:
-            self._render_step_inspector(step.command, step.expected_output, "", None, None)
+            self._render_step_inspector(
+                step_display_text(step),
+                step.expected_output,
+                "",
+                None,
+                None,
+                wait_info=describe_wait_long(step),
+            )
+
+    def _render_control_inspector(self, idx: int, step: WorkflowStep, res) -> None:
+        explain = {
+            "if": "Runs the lines below it only if the condition is true for the most recent command's output.",
+            "elif": "Checked only when every condition above it in the same @if block was false.",
+            "else": "Runs when no @if / @elif condition in the block was true.",
+            "end": "Closes the nearest open @if or @repeat block.",
+            "repeat": "Runs the lines up to its @end the given number of times (leave early with @break).",
+            "break": "Leaves the innermost @repeat loop immediately.",
+            "sleep": "Pauses (in milliseconds) without sending anything.",
+            "log": "Writes this message into the run trace.",
+            "fail": "Marks the run as FAILED with this message and stops it.",
+            "stop": "Ends the run early. Steps after it are reported as skipped, not failed.",
+        }.get(step.kind, "")
+        detail = explain
+        if step.kind in ("if", "elif"):
+            detail += f"\n\nCondition: {step.arg}"
+        badge: tuple[str, str, str] = ("Control step", "#E2E8F0", TEXT_PRIMARY)
+        if res is not None:
+            if res.skipped:
+                badge = ("Not reached", "#F1F5F9", "#475569")
+            elif step.kind == "fail":
+                badge = (f"FAIL ({res.error})", "#FEE2E2", "#991B1B")
+            else:
+                badge = ("Reached", "#DBEAFE", "#1E40AF")
+        self._render_step_inspector(
+            f"{idx + 1}: {step_display_text(step)}", detail, "", None, None, badge=badge
+        )
 
     def _clear_step_inspector(self) -> None:
         self.step_detail_title_var.set("Select a step to inspect expected vs actual output")
@@ -1925,10 +2017,20 @@ class BoardDiffApp:
         actual: str,
         passed: bool | None,
         error: str | None,
+        badge: tuple[str, str, str] | None = None,
+        wait_info: str = "",
+        compared: bool = True,
     ) -> None:
-        self.step_detail_title_var.set(f"Step: `{command}`")
-        if passed is True:
-            self.step_detail_badge_var.set("PASS")
+        title = f"Step: `{command}`"
+        if wait_info:
+            title += f"  ·  {wait_info}"
+        self.step_detail_title_var.set(title)
+        if badge is not None:
+            self.step_detail_badge_var.set(badge[0])
+            self.step_detail_badge_lbl.configure(bg=badge[1], fg=badge[2])
+            passed = None
+        elif passed is True:
+            self.step_detail_badge_var.set("PASS" if compared else "PASS (checks only)")
             self.step_detail_badge_lbl.configure(bg="#DCFCE7", fg="#166534")
         elif passed is False:
             self.step_detail_badge_var.set("FAIL" if not error else f"FAIL ({error})")
@@ -1985,13 +2087,37 @@ class BoardDiffApp:
             messagebox.showwarning("Invalid Wait Time", "Wait (ms) must be a non-negative integer.")
             return DEFAULT_WAIT_MS
 
-    def add_step(self) -> None:
+    def _parse_step_entry(self) -> WorkflowStep | None:
+        """Build a step from the Cmd / Wait / Note fields (Cmd may be a single @directive line)."""
         cmd = self.step_cmd_var.get().rstrip("\r\n")
         if not cmd:
-            return
-        wait_ms = self._parse_wait_ms()
+            return None
         note = self.step_note_var.get().strip()
-        self._editing_steps.append(WorkflowStep(command=cmd, wait_ms=wait_ms, note=note))
+        if cmd.lstrip().startswith("@"):
+            try:
+                parsed = parse_script_text(cmd.strip(), validate_blocks=False)
+            except ValueError as exc:
+                messagebox.showwarning(
+                    "Invalid Step",
+                    f"{exc}\n\nOptions such as @until, @timeout or @expect belong under a command: "
+                    "use Script Editor… to add them.",
+                )
+                return None
+            if len(parsed) != 1:
+                return None
+            step = parsed[0]
+            if step.is_command:
+                step.wait_ms = self._parse_wait_ms()
+            step.note = note
+            step.has_baseline = False if step.is_command else None
+            return step
+        return WorkflowStep(command=cmd, wait_ms=self._parse_wait_ms(), note=note, has_baseline=False)
+
+    def add_step(self) -> None:
+        step = self._parse_step_entry()
+        if step is None:
+            return
+        self._editing_steps.append(step)
         self.step_cmd_var.set("")
         self.step_note_var.set("")
         self._refresh_steps_tree()
@@ -2003,19 +2129,23 @@ class BoardDiffApp:
         idx = self._get_selected_step_index()
         if idx is None:
             return
-        cmd = self.step_cmd_var.get().rstrip("\r\n")
-        if not cmd:
+        new = self._parse_step_entry()
+        if new is None:
             return
-        wait_ms = self._parse_wait_ms()
-        note = self.step_note_var.get().strip()
         old = self._editing_steps[idx]
-        self._editing_steps[idx] = WorkflowStep(
-            command=cmd,
-            wait_ms=wait_ms,
-            expected_output=old.expected_output if old.command == cmd else "",
-            line_ending=old.line_ending,
-            note=note,
-        )
+        if new.is_command and old.is_command:
+            same_cmd = old.command == new.command
+            updated = old.copy(
+                command=new.command,
+                wait_ms=new.wait_ms,
+                note=new.note,
+                line_ending=new.line_ending if new.line_ending is not None else old.line_ending,
+                expected_output=old.expected_output if same_cmd else "",
+                has_baseline=old.has_baseline if same_cmd else False,
+            )
+        else:
+            updated = new
+        self._editing_steps[idx] = updated
         self._refresh_steps_tree()
         self.steps_tree.selection_set(str(idx))
         self._update_control_states()
@@ -2050,8 +2180,9 @@ class BoardDiffApp:
         self.wf_name_var.set("New Custom Workflow")
         self.wf_desc_var.set("")
         self._editing_steps = []
+        self._editing_script_text = ""
         self.last_test_result = None
-        self._last_actual_outputs = None
+        self._last_run_record = None
         self._last_tested_workflow = None
         self._refresh_steps_tree()
         self._clear_step_inspector()
@@ -2087,6 +2218,29 @@ class BoardDiffApp:
         self._set_status(f"Saved workflow '{wf.name}' ({len(wf.steps)} cmds)", STATUS_GREEN)
         return wf
 
+    def _workflow_from_editor(
+        self, wf_id: str, name: str, created_at: str | None = None, description: str = ""
+    ) -> Workflow:
+        steps = [s.copy() for s in self._editing_steps]
+        script_text = self._editing_script_text
+        if script_text and not script_matches_steps(script_text, steps):
+            script_text = ""  # steps were edited in the table since; the text is stale
+        wf = Workflow(
+            id=wf_id,
+            name=name,
+            steps=steps,
+            description=description,
+            line_ending=self._current_eol(),
+            known_good_log="".join(s.expected_output for s in steps),
+            baseline_captured=any(
+                bool(s.expected_output) or (s.is_command and s.has_baseline is True) for s in steps
+            ),
+            script_text=script_text,
+        )
+        if created_at is not None:
+            wf.created_at = created_at
+        return wf
+
     def save_current_workflow(self) -> Workflow | None:
         name = self.wf_name_var.get().strip()
         if not name:
@@ -2095,54 +2249,42 @@ class BoardDiffApp:
         if not self._editing_steps:
             messagebox.showwarning("Empty Workflow", "Add at least one command step before saving.")
             return None
+        try:
+            compile_program(self._editing_steps)
+        except ScriptError as exc:
+            if not messagebox.askyesno(
+                "Script Has Errors",
+                f"{self._describe_script_error(exc)}\n\nThe workflow cannot run until this is fixed. "
+                "Save anyway?",
+            ):
+                return None
 
+        pre_save_id = self._editing_workflow_id
         existing = self._find_saved_workflow(self._editing_workflow_id)
         if existing is not None:
-            wf = Workflow(
-                id=existing.id,
-                name=name,
-                steps=[
-                    WorkflowStep(
-                        command=s.command,
-                        wait_ms=s.wait_ms,
-                        expected_output=s.expected_output,
-                        line_ending=s.line_ending,
-                        note=s.note,
-                    )
-                    for s in self._editing_steps
-                ],
-                description=self.wf_desc_var.get().strip(),
-                line_ending=self._current_eol(),
-                known_good_log="".join(s.expected_output for s in self._editing_steps),
-                baseline_captured=any(bool(s.expected_output) for s in self._editing_steps),
-                created_at=existing.created_at,
+            wf = self._workflow_from_editor(
+                existing.id, name, created_at=existing.created_at, description=self.wf_desc_var.get().strip()
             )
         else:
             import uuid
 
-            wf = Workflow(
-                id=uuid.uuid4().hex[:12],
-                name=name,
-                steps=[
-                    WorkflowStep(
-                        command=s.command,
-                        wait_ms=s.wait_ms,
-                        expected_output=s.expected_output,
-                        line_ending=s.line_ending,
-                        note=s.note,
-                    )
-                    for s in self._editing_steps
-                ],
-                description=self.wf_desc_var.get().strip(),
-                line_ending=self._current_eol(),
-                known_good_log="".join(s.expected_output for s in self._editing_steps),
-                baseline_captured=any(bool(s.expected_output) for s in self._editing_steps),
+            wf = self._workflow_from_editor(
+                uuid.uuid4().hex[:12], name, description=self.wf_desc_var.get().strip()
             )
 
         self.workflows = self.workflow_store.upsert(wf)
+        if self._script_editor_target == pre_save_id:
+            # A first save gives a new workflow its id; an open Script Editor still belongs to it.
+            self._script_editor_target = wf.id
         self._refresh_workflow_dropdown(select_key=wf.id)
         self._set_status(f"Saved workflow '{wf.name}'", STATUS_GREEN)
         return wf
+
+    def _describe_script_error(self, exc: ScriptError) -> str:
+        if exc.step_index is not None and 0 <= exc.step_index < len(self._editing_steps):
+            shown = step_display_text(self._editing_steps[exc.step_index])
+            return f"Step {exc.step_index + 1} ({shown}): {exc.message}"
+        return str(exc)
 
     def delete_current_workflow(self) -> None:
         if not self._editing_workflow_id:
@@ -2192,48 +2334,91 @@ class BoardDiffApp:
         except OSError as exc:
             messagebox.showerror("Export Failed", f"Could not export workflow:\n{exc}")
 
-    def open_script_editor(self) -> None:
-        win = tk.Toplevel(self.root)
-        win.title("CLI Script Editor")
-        win.geometry("620x420")
-        win.transient(self.root)
-        win.grab_set()
+    def open_script_editor(self) -> ScriptEditorDialog:
+        editor = self._script_editor
+        if editor is not None and editor.win.winfo_exists():
+            editor.win.lift()
+            editor.text.focus_set()
+            return editor
 
-        ttk.Label(
-            win,
-            text="One CLI command per line. Use '# comment' for notes and '@wait <ms>' for step delays.",
-            style="Muted.TLabel",
-        ).pack(anchor=tk.W, padx=10, pady=(10, 4))
+        source = self._editing_script_text
+        if source and script_matches_steps(source, self._editing_steps):
+            initial = source
+        else:
+            initial = format_script_text(self._editing_steps)
 
-        txt = tk.Text(win, font=FONT_MONO, bg=BG_CARD, fg=TEXT_PRIMARY, wrap=tk.NONE)
-        txt.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
-        txt.insert("1.0", format_script_text(self._editing_steps))
+        # Seed the Pattern Tester with real output when we have some.
+        sample = ""
+        idx = self._get_selected_step_index()
+        if self.last_test_result is not None and idx is not None and idx < len(self.last_test_result.step_results):
+            sample = self.last_test_result.step_results[idx].actual_output
+        if not sample and idx is not None:
+            sample = self._editing_steps[idx].expected_output
+        if not sample:
+            sample = next((s.expected_output for s in self._editing_steps if s.expected_output), "")
 
-        btn_row = tk.Frame(win, pady=8)
-        btn_row.pack(fill=tk.X, padx=10)
+        self._script_editor_target = self._editing_workflow_id
 
-        def _apply() -> None:
-            raw = txt.get("1.0", tk.END)
-            try:
-                parsed = parse_script_text(raw)
-            except ValueError as exc:
-                messagebox.showerror("Script Syntax Error", str(exc), parent=win)
-                return
-
-            # Preserve matching expected outputs by index/command where unchanged.
-            old_by_idx = self._editing_steps
-            for i, step in enumerate(parsed):
-                if i < len(old_by_idx) and old_by_idx[i].command == step.command:
-                    step.expected_output = old_by_idx[i].expected_output
-            self._editing_steps = parsed
+        def _apply(steps: list[WorkflowStep], text: str) -> bool:
+            parent = self._script_editor.win if self._script_editor is not None else self.root
+            if self.runner.is_running:
+                messagebox.showwarning(
+                    "Run in Progress",
+                    "A workflow is running. Stop it or wait for it to finish, then click Apply Script again.",
+                    parent=parent,
+                )
+                return False
+            if self._editing_workflow_id != self._script_editor_target:
+                current = self.wf_name_var.get().strip() or "the current workflow"
+                if not messagebox.askyesno(
+                    "Different Workflow Selected",
+                    f"Another workflow ('{current}') was selected while the Script Editor was open.\n\n"
+                    f"Apply this script to '{current}'?",
+                    parent=parent,
+                ):
+                    return False
+                self._script_editor_target = self._editing_workflow_id
+            carry_over_baselines(self._editing_steps, steps)
+            self._editing_steps = steps
+            self._editing_script_text = text
+            self.last_test_result = None
+            self._last_run_record = None
+            self._last_tested_workflow = None
             self._refresh_steps_tree()
+            self._clear_step_inspector()
             self._update_control_states()
-            win.destroy()
+            self._set_status("Script applied — click Save to keep it", STATUS_GREEN)
+            return True
 
-        ttk.Button(btn_row, text="Apply Script", style="Primary.TButton", command=_apply).pack(
-            side=tk.RIGHT, padx=(6, 0)
+        name = self.wf_name_var.get().strip() or "Untitled Workflow"
+        self._script_editor = ScriptEditorDialog(
+            self.root,
+            initial,
+            _apply,
+            open_guide=self.open_scripting_guide,
+            title=f"Script Editor — {name}",
+            last_output=sample,
         )
-        ttk.Button(btn_row, text="Cancel", command=win.destroy).pack(side=tk.RIGHT)
+        return self._script_editor
+
+    def open_scripting_guide(self) -> Path | None:
+        """Open the illustrated HTML Scripting Guide in the default web browser."""
+        path = open_guide()
+        if path is None:
+            messagebox.showwarning(
+                "Guide Not Found",
+                "The Scripting Guide (docs/scripting-guide.html) is missing from this installation.\n"
+                "The Quick Reference tab in the Script Editor covers every directive.",
+            )
+            return None
+        self._set_status("Opened the Scripting Guide in your browser", STATUS_GREEN)
+        return path
+
+    def show_run_trace(self) -> None:
+        if not self._last_run_trace:
+            messagebox.showinfo("No Run Yet", "Run a workflow first; its step-by-step trace will appear here.")
+            return
+        show_text_window(self.root, "Run Trace", "\n".join(self._last_run_trace))
 
     def _build_workflow_for_run(self) -> Workflow | None:
         if not self._editing_steps:
@@ -2241,42 +2426,10 @@ class BoardDiffApp:
         name = self.wf_name_var.get().strip() or "Custom Workflow"
         existing = self._find_saved_workflow(self._editing_workflow_id)
         if existing is not None:
-            return Workflow(
-                id=existing.id,
-                name=name,
-                steps=[
-                    WorkflowStep(
-                        command=s.command,
-                        wait_ms=s.wait_ms,
-                        expected_output=s.expected_output,
-                        line_ending=s.line_ending,
-                        note=s.note,
-                    )
-                    for s in self._editing_steps
-                ],
-                description=self.wf_desc_var.get().strip(),
-                line_ending=self._current_eol(),
-                known_good_log="".join(s.expected_output for s in self._editing_steps),
-                baseline_captured=any(bool(s.expected_output) for s in self._editing_steps),
-                created_at=existing.created_at,
+            return self._workflow_from_editor(
+                existing.id, name, created_at=existing.created_at, description=self.wf_desc_var.get().strip()
             )
-        return Workflow(
-            id="transient",
-            name=name,
-            steps=[
-                WorkflowStep(
-                    command=s.command,
-                    wait_ms=s.wait_ms,
-                    expected_output=s.expected_output,
-                    line_ending=s.line_ending,
-                    note=s.note,
-                )
-                for s in self._editing_steps
-            ],
-            line_ending=self._current_eol(),
-            known_good_log="".join(s.expected_output for s in self._editing_steps),
-            baseline_captured=any(bool(s.expected_output) for s in self._editing_steps),
-        )
+        return self._workflow_from_editor("transient", name)
 
     def run_selected_workflow(self, mode: Literal["baseline", "test"]) -> bool:
         if not self.serial.is_connected or self.runner.is_running or self.active_slot is not None:
@@ -2287,17 +2440,27 @@ class BoardDiffApp:
             messagebox.showinfo("No Commands", "Select or build a workflow with at least one command.")
             return False
 
+        try:
+            compile_program(wf.steps)
+        except ScriptError as exc:
+            messagebox.showerror(
+                "Script Error",
+                f"This workflow's script has a problem:\n\n{self._describe_script_error(exc)}\n\n"
+                "Open Steps ▾ → Script Editor… to fix it (✓ Check Script shows the exact line).",
+            )
+            return False
+
         if mode == "test" and not wf.has_baseline:
             if not messagebox.askyesno(
                 "No Known-Good Baseline",
-                "This workflow has no Known-Good baseline output yet.\n"
-                "Run anyway (every output will be compared against empty)?",
+                "This workflow has no Known-Good baseline output yet, so outputs cannot be compared.\n"
+                "Run anyway? Only timeouts and @expect / @fail checks can fail a step.",
             ):
                 return False
 
         self._terminal_slot = None
         self.last_test_result = None
-        self._last_actual_outputs = None
+        self._last_run_record = None
         self._last_tested_workflow = None
 
         if mode == "baseline":
@@ -2312,7 +2475,12 @@ class BoardDiffApp:
                     self.good_gutter, self.good_text, self.good_log, self.good_count_var
                 )
 
-        action = self.runner.start(wf, mode=mode, options=self._get_diff_options())
+        self._last_run_trace = []
+        try:
+            action = self.runner.start(wf, mode=mode, options=self._get_diff_options())
+        except ValueError as exc:
+            messagebox.showerror("Cannot Run", str(exc))
+            return False
         self._update_workflow_status(
             f"Running ({'Good' if mode == 'baseline' else 'Test'})…",
             "#DBEAFE",
@@ -2333,7 +2501,14 @@ class BoardDiffApp:
         self._handle_runner_action(action)
 
     def _handle_runner_action(self, action: RunnerAction) -> None:
-        if action.kind in ("idle", "wait"):
+        for msg in action.messages:
+            mode_txt = "Good" if self.runner.mode == "baseline" else "Test"
+            self._update_workflow_status(f"Running ({mode_txt})… · {msg}", "#DBEAFE", "#1E40AF")
+        if action.kind == "idle":
+            return
+        if action.kind == "wait":
+            if action.detail and self.runner.is_running:
+                self._set_status(f"Step {action.step_index + 1}: {action.detail}", ACCENT_BLUE)
             return
 
         if action.kind == "send":
@@ -2366,6 +2541,8 @@ class BoardDiffApp:
             return
 
         if action.kind == "complete":
+            if action.record is not None:
+                self._last_run_trace = list(action.record.trace)
             if self.runner.mode == "baseline":
                 if action.captured_steps is not None:
                     self._editing_steps = action.captured_steps
@@ -2381,16 +2558,34 @@ class BoardDiffApp:
                             known_good_log=action.captured_full_log,
                             baseline_captured=True,
                             created_at=existing.created_at,
+                            script_text=(
+                                self._editing_script_text
+                                if script_matches_steps(self._editing_script_text, action.captured_steps)
+                                else ""
+                            ),
                         )
                         self.workflows = self.workflow_store.upsert(updated)
                         self._refresh_workflow_dropdown(select_key=updated.id)
                     else:
                         self._refresh_steps_tree()
-                    self._update_workflow_status(
-                        f"Baseline captured ({len(action.captured_steps)} steps)",
-                        "#DCFCE7",
-                        "#166534",
+                    ran = (
+                        sum(1 for i, s in enumerate(action.captured_steps) if s.is_command and action.record.executed[i])
+                        if action.record is not None
+                        else len(action.captured_steps)
                     )
+                    checks = action.record.check_failures if action.record is not None else 0
+                    if checks:
+                        self._update_workflow_status(
+                            f"Baseline captured ({ran} cmds) — {checks} check(s) failed, see Run Trace",
+                            "#FEF3C7",
+                            "#92400E",
+                        )
+                    else:
+                        self._update_workflow_status(
+                            f"Baseline captured ({ran} cmds)",
+                            "#DCFCE7",
+                            "#166534",
+                        )
                 else:
                     self._refresh_steps_tree()
                     self._update_workflow_status("Baseline aborted", "#FEE2E2", "#991B1B")
@@ -2398,7 +2593,7 @@ class BoardDiffApp:
             else:
                 if action.result is not None:
                     self.last_test_result = action.result
-                    self._last_actual_outputs = self.runner.actual_outputs
+                    self._last_run_record = action.record
                     self._last_tested_workflow = self.runner.workflow
                     self.test_log = action.result.full_actual_log
                     if self.runner.workflow and self.runner.workflow.has_baseline:

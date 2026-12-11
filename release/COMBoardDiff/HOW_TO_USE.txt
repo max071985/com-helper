@@ -28,7 +28,19 @@ CLI Commands, Workflows & Unit Tests
   commands and expected outputs as a named custom workflow.
 - Build & Edit     : Click "Steps" to view, add, edit, reorder, or
   import/export workflow commands, or open "Script Editor..." to bulk-edit
-  commands (# comments and @wait <ms>).
+  them as a script.
+- Smart Scripts    : Scripts can wait for the board and react to it:
+    @until "> "         finish a command when this text appears
+    @idle 500           finish when the board is quiet for 500 ms
+    @timeout 10m        limit for slow commands / heavy pipelines
+    @if / @elif / @else / @end    branch on the last command's output
+    @repeat 10 / @break           loops and retries
+    @expect "OK"        extra pass/fail check on a command
+  The Script Editor has Snippets, a Pattern Tester, a Quick Reference,
+  "Check Script" and "Dry Run" (simulate the board, no hardware needed).
+  After a run, "Run Trace..." shows every wait and decision.
+  Illustrated guide with worked examples: click "? Scripting Guide",
+  or open "Scripting Guide.html" next to this file.
 - Run & Unit Test  : Click "Run on Good" to capture/update the Known-Good
   baseline, then connect your Test Board and click "Run Test (DUT)" to
   replay the exact commands and verify per-step PASS/FAIL outputs. Use
