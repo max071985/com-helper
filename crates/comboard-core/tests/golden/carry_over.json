@@ -1,0 +1,261 @@
+[
+ {
+  "old": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "B",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "c",
+    "wait_ms": 500,
+    "expected_output": "C",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "new_script": "a\n@if \"x\"\n  new\n@end\nb\nc\n",
+  "result": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if",
+    "arg": "\"x\""
+   },
+   {
+    "command": "new",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   },
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "end"
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "B",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "c",
+    "wait_ms": 500,
+    "expected_output": "C",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ]
+ },
+ {
+  "old": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "B",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "c",
+    "wait_ms": 500,
+    "expected_output": "C",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "new_script": "c\nb\na\n",
+  "result": [
+   {
+    "command": "c",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   },
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ]
+ },
+ {
+  "old": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  ],
+  "new_script": "a\nb\nb\n",
+  "result": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   }
+  ]
+ },
+ {
+  "old": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "\u0003",
+    "wait_ms": 500,
+    "expected_output": "C",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "B",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "new_script": "a\nb\n@ctrl c\n",
+  "result": [
+   {
+    "command": "a",
+    "wait_ms": 500,
+    "expected_output": "A",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "b",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   },
+   {
+    "command": "\u0003",
+    "wait_ms": 500,
+    "expected_output": "C",
+    "line_ending": "",
+    "note": "",
+    "has_baseline": true
+   }
+  ]
+ },
+ {
+  "old": [
+   {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "X",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "new_script": "@log hi\n",
+  "result": [
+   {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "log",
+    "arg": "hi"
+   }
+  ]
+ }
+]

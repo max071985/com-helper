@@ -1,0 +1,564 @@
+{
+ "steps": [
+  {
+   "in": {
+    "command": "ver"
+   },
+   "out": {
+    "command": "ver",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": "750",
+    "expected_output": "out",
+    "line_ending": "\n",
+    "note": "n"
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 750,
+    "expected_output": "out",
+    "line_ending": "\n",
+    "note": "n"
+   }
+  },
+  {
+   "in": {
+    "command": 5,
+    "wait_ms": 12.9,
+    "line_ending": null
+   },
+   "out": {
+    "command": "5",
+    "wait_ms": 12,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": -5,
+    "idle_ms": "abc",
+    "timeout_ms": true
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 0,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "timeout_ms": 1
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "kind": "teleport",
+    "arg": "9"
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "log",
+    "arg": "Unsupported step type 'teleport' was skipped"
+   }
+  },
+  {
+   "in": {
+    "command": "",
+    "kind": "if",
+    "arg": "\"a\""
+   },
+   "out": {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "kind": "if",
+    "arg": "\"a\""
+   }
+  },
+  {
+   "in": {
+    "command": "",
+    "kind": null
+   },
+   "out": {
+    "command": "",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "on_timeout": "explode",
+    "expects": "notalist",
+    "compare": "false",
+    "has_baseline": 0
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": false
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "on_timeout": "continue",
+    "expects": [
+     "a",
+     3
+    ],
+    "compare": 0,
+    "has_baseline": "yes"
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "on_timeout": "continue",
+    "expects": [
+     "a",
+     "3"
+    ],
+    "compare": false,
+    "has_baseline": true
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "until": "\"> \"",
+    "idle_ms": 300,
+    "timeout_ms": 5000
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "until": "\"> \"",
+    "idle_ms": 300,
+    "timeout_ms": 5000
+   }
+  },
+  {
+   "in": {
+    "command": null,
+    "note": null,
+    "expected_output": null
+   },
+   "out": {
+    "command": "None",
+    "wait_ms": 500,
+    "expected_output": "None",
+    "line_ending": null,
+    "note": "None"
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": null
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": " 42 "
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 42,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": "1e3"
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "wait_ms": 3.7
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 3,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "line_ending": 0
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": "0",
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "compare": null,
+    "has_baseline": null
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "compare": false
+   }
+  },
+  {
+   "in": {
+    "command": "x",
+    "expects": [],
+    "compare": [],
+    "has_baseline": false
+   },
+   "out": {
+    "command": "x",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "compare": false,
+    "has_baseline": false
+   }
+  },
+  {
+   "in": {
+    "command": 1.5
+   },
+   "out": {
+    "command": "1.5",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": true
+   },
+   "out": {
+    "command": "True",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": [
+     1,
+     2
+    ]
+   },
+   "out": {
+    "command": "[1, 2]",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  },
+  {
+   "in": {
+    "command": {
+     "a": 1
+    }
+   },
+   "out": {
+    "command": "{'a': 1}",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": ""
+   }
+  }
+ ],
+ "workflows": [
+  {
+   "in": {
+    "id": "abc",
+    "name": "N",
+    "steps": [
+     {
+      "command": "a"
+     },
+     "junk",
+     {
+      "command": "",
+      "kind": "end"
+     }
+    ],
+    "created_at": "2024-01-01T00:00:00+00:00",
+    "updated_at": "2024-01-02T00:00:00+00:00"
+   },
+   "out": {
+    "id": "abc",
+    "name": "N",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "",
+    "baseline_captured": false,
+    "created_at": "2024-01-01T00:00:00+00:00",
+    "updated_at": "2024-01-02T00:00:00+00:00",
+    "steps": [
+     {
+      "command": "a",
+      "wait_ms": 500,
+      "expected_output": "",
+      "line_ending": null,
+      "note": ""
+     },
+     {
+      "command": "",
+      "wait_ms": 500,
+      "expected_output": "",
+      "line_ending": null,
+      "note": "",
+      "kind": "end"
+     }
+    ]
+   }
+  },
+  {
+   "in": {
+    "id": "x1",
+    "name": "",
+    "description": null,
+    "line_ending": "\n",
+    "known_good_log": "log",
+    "baseline_captured": 1,
+    "created_at": "c",
+    "updated_at": "u",
+    "script_text": "a\n",
+    "steps": []
+   },
+   "out": {
+    "id": "x1",
+    "name": "Untitled Workflow",
+    "description": "None",
+    "line_ending": "\n",
+    "known_good_log": "log",
+    "baseline_captured": true,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": [],
+    "script_text": "a\n"
+   }
+  },
+  {
+   "in": {
+    "id": "x2",
+    "name": "Ünïcode ✓",
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": [
+     {
+      "command": "é"
+     }
+    ],
+    "known_good_log": "tab\tquote\" back\\ ctl\u0001 emoji 😀"
+   },
+   "out": {
+    "id": "x2",
+    "name": "Ünïcode ✓",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "tab\tquote\" back\\ ctl\u0001 emoji 😀",
+    "baseline_captured": false,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": [
+     {
+      "command": "é",
+      "wait_ms": 500,
+      "expected_output": "",
+      "line_ending": null,
+      "note": ""
+     }
+    ]
+   }
+  }
+ ],
+ "store_text": "{\n  \"schema_version\": 2,\n  \"workflows\": [\n    {\n      \"id\": \"abc\",\n      \"name\": \"N\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"\",\n      \"baseline_captured\": false,\n      \"created_at\": \"2024-01-01T00:00:00+00:00\",\n      \"updated_at\": \"2024-01-02T00:00:00+00:00\",\n      \"steps\": [\n        {\n          \"command\": \"a\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        },\n        {\n          \"command\": \"\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\",\n          \"kind\": \"end\"\n        }\n      ]\n    },\n    {\n      \"id\": \"x1\",\n      \"name\": \"Untitled Workflow\",\n      \"description\": \"None\",\n      \"line_ending\": \"\\n\",\n      \"known_good_log\": \"log\",\n      \"baseline_captured\": true,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [],\n      \"script_text\": \"a\\n\"\n    },\n    {\n      \"id\": \"x2\",\n      \"name\": \"\\u00dcn\\u00efcode \\u2713\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"tab\\tquote\\\" back\\\\ ctl\\u0001 emoji \\ud83d\\ude00\",\n      \"baseline_captured\": false,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [\n        {\n          \"command\": \"\\u00e9\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        }\n      ]\n    }\n  ]\n}",
+ "export_text": "{\n  \"schema_version\": 2,\n  \"workflow\": {\n    \"id\": \"x2\",\n    \"name\": \"\\u00dcn\\u00efcode \\u2713\",\n    \"description\": \"\",\n    \"line_ending\": \"\\r\\n\",\n    \"known_good_log\": \"tab\\tquote\\\" back\\\\ ctl\\u0001 emoji \\ud83d\\ude00\",\n    \"baseline_captured\": false,\n    \"created_at\": \"c\",\n    \"updated_at\": \"u\",\n    \"steps\": [\n      {\n        \"command\": \"\\u00e9\",\n        \"wait_ms\": 500,\n        \"expected_output\": \"\",\n        \"line_ending\": null,\n        \"note\": \"\"\n      }\n    ]\n  }\n}",
+ "store_input": [
+  {
+   "id": "abc",
+   "name": "N",
+   "steps": [
+    {
+     "command": "a"
+    },
+    "junk",
+    {
+     "command": "",
+     "kind": "end"
+    }
+   ],
+   "created_at": "2024-01-01T00:00:00+00:00",
+   "updated_at": "2024-01-02T00:00:00+00:00"
+  },
+  {
+   "id": "x1",
+   "name": "",
+   "description": null,
+   "line_ending": "\n",
+   "known_good_log": "log",
+   "baseline_captured": 1,
+   "created_at": "c",
+   "updated_at": "u",
+   "script_text": "a\n",
+   "steps": []
+  },
+  {
+   "id": "x2",
+   "name": "Ünïcode ✓",
+   "created_at": "c",
+   "updated_at": "u",
+   "steps": [
+    {
+     "command": "é"
+    }
+   ],
+   "known_good_log": "tab\tquote\" back\\ ctl\u0001 emoji 😀"
+  }
+ ],
+ "has_baseline": [
+  [
+   {
+    "id": "i",
+    "name": "n",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "",
+    "baseline_captured": false,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": []
+   },
+   false,
+   [
+    false,
+    false
+   ]
+  ],
+  [
+   {
+    "id": "i",
+    "name": "n",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "x",
+    "baseline_captured": false,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": []
+   },
+   true,
+   [
+    true,
+    false
+   ]
+  ],
+  [
+   {
+    "id": "i",
+    "name": "n",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "",
+    "baseline_captured": true,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": []
+   },
+   true,
+   [
+    true,
+    false
+   ]
+  ],
+  [
+   {
+    "id": "i",
+    "name": "n",
+    "description": "",
+    "line_ending": "\r\n",
+    "known_good_log": "",
+    "baseline_captured": false,
+    "created_at": "c",
+    "updated_at": "u",
+    "steps": [
+     {
+      "command": "a",
+      "wait_ms": 500,
+      "expected_output": "o",
+      "line_ending": null,
+      "note": ""
+     }
+    ]
+   },
+   true,
+   [
+    true,
+    false
+   ]
+  ]
+ ]
+}

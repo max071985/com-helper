@@ -1,0 +1,193 @@
+[
+ {
+  "seq": [
+   [
+    "cmd",
+    0.0,
+    "ver",
+    null
+   ],
+   [
+    "out",
+    0.1,
+    "v1\n"
+   ],
+   [
+    "out",
+    0.4,
+    "> "
+   ],
+   [
+    "cmd",
+    1.0,
+    "status",
+    "\n"
+   ],
+   [
+    "cmd",
+    2.0,
+    "silent",
+    null
+   ],
+   [
+    "cmd",
+    3.0,
+    "slow",
+    "\r"
+   ],
+   [
+    "out",
+    15.0,
+    "late"
+   ]
+  ],
+  "steps": [
+   {
+    "command": "ver",
+    "wait_ms": 650,
+    "expected_output": "v1\n> ",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "status",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": "\n",
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "silent",
+    "wait_ms": 500,
+    "expected_output": "",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": true
+   },
+   {
+    "command": "slow",
+    "wait_ms": 10000,
+    "expected_output": "late",
+    "line_ending": "\r",
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "preamble": "",
+  "full": "v1\n> late",
+  "line_ending": "\r\n",
+  "workflow": {
+   "name": "Rec",
+   "description": "",
+   "line_ending": "\r\n",
+   "known_good_log": "v1\n> late",
+   "baseline_captured": true,
+   "steps": [
+    {
+     "command": "ver",
+     "wait_ms": 650,
+     "expected_output": "v1\n> ",
+     "line_ending": null,
+     "note": "",
+     "has_baseline": true
+    },
+    {
+     "command": "status",
+     "wait_ms": 500,
+     "expected_output": "",
+     "line_ending": "\n",
+     "note": "",
+     "has_baseline": true
+    },
+    {
+     "command": "silent",
+     "wait_ms": 500,
+     "expected_output": "",
+     "line_ending": null,
+     "note": "",
+     "has_baseline": true
+    },
+    {
+     "command": "slow",
+     "wait_ms": 10000,
+     "expected_output": "late",
+     "line_ending": "\r",
+     "note": "",
+     "has_baseline": true
+    }
+   ]
+  }
+ },
+ {
+  "seq": [
+   [
+    "out",
+    0.0,
+    "preamble"
+   ],
+   [
+    "cmd",
+    0.5,
+    "a",
+    null
+   ],
+   [
+    "out",
+    0.5,
+    ""
+   ],
+   [
+    "out",
+    0.6,
+    "A"
+   ]
+  ],
+  "steps": [
+   {
+    "command": "a",
+    "wait_ms": 349,
+    "expected_output": "A",
+    "line_ending": null,
+    "note": "",
+    "has_baseline": true
+   }
+  ],
+  "preamble": "preamble",
+  "full": "preambleA",
+  "line_ending": "\r\n",
+  "workflow": {
+   "name": "Rec",
+   "description": "",
+   "line_ending": "\r\n",
+   "known_good_log": "A",
+   "baseline_captured": true,
+   "steps": [
+    {
+     "command": "a",
+     "wait_ms": 349,
+     "expected_output": "A",
+     "line_ending": null,
+     "note": "",
+     "has_baseline": true
+    }
+   ]
+  }
+ },
+ {
+  "seq": [],
+  "steps": [],
+  "preamble": "",
+  "full": "",
+  "line_ending": "\r\n",
+  "workflow": {
+   "name": "Rec",
+   "description": "",
+   "line_ending": "\r\n",
+   "known_good_log": "",
+   "baseline_captured": true,
+   "steps": []
+  }
+ }
+]

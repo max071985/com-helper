@@ -1,0 +1,971 @@
+[
+ {
+  "script": "ver\n@until \"> \"\n@if \"v2\"\n  run\n  @until \"DONE\"\n  @timeout 10m\n@else\n  @fail bad\n@end\n",
+  "replies": [
+   "v2.1\n> ",
+   "DONE\n"
+  ],
+  "prompts": [
+   {
+    "step_index": 0,
+    "command": "ver",
+    "wait_description": "until \"> \", timeout 10000 ms"
+   },
+   {
+    "step_index": 2,
+    "command": "run",
+    "wait_description": "until \"DONE\", timeout 600000 ms"
+   },
+   null
+  ],
+  "messages": [],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 2 commands, 2 smart waits, 1 @if block",
+   "[   0.000s] ▶ step 1: send `ver` (until \"> \", timeout 10000 ms)",
+   "[   0.151s]   ✓ step 1 finished: matched \"> \" after 151 ms",
+   "[   0.151s]     output: 'v2.1 ⏎ >'",
+   "[   0.151s] @if \"v2\" → TRUE, running this branch",
+   "[   0.151s] ▶ step 3: send `run` (until \"DONE\", timeout 600000 ms)",
+   "[   0.302s]   ✓ step 3 finished: matched \"DONE\" after 151 ms",
+   "[   0.302s]     output: 'DONE'",
+   "[   0.302s] Run finished: 2 command(s) sent"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": true,
+   "aborted": false,
+   "abort_reason": "",
+   "passed_steps": 2,
+   "failed_steps": 0,
+   "total_steps": 2,
+   "skipped_steps": 0,
+   "full_expected_log": "",
+   "full_actual_log": "v2.1\n> DONE\n",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 2,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "ver",
+     "expected_output": "",
+     "actual_output": "v2.1\n> ",
+     "passed": true,
+     "duration_ms": 151,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 2,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "@if \"v2\"",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "if",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 2,
+     "command": "run",
+     "expected_output": "",
+     "actual_output": "DONE\n",
+     "passed": true,
+     "duration_ms": 151,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 1,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 3,
+     "command": "@else",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": true,
+     "kind": "else",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 4,
+     "command": "@fail bad",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": true,
+     "kind": "fail",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 5,
+     "command": "@end",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": true,
+     "kind": "end",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: PASS (2/2 steps passed, 0 failed)\n\nStep 1: [PASS] `ver` (151 ms, not compared to baseline)\nStep 3: [PASS] `run` (151 ms, not compared to baseline)\n\n# Run Trace\n[   0.000s] Run started (check) — 2 commands, 2 smart waits, 1 @if block\n[   0.000s] ▶ step 1: send `ver` (until \"> \", timeout 10000 ms)\n[   0.151s]   ✓ step 1 finished: matched \"> \" after 151 ms\n[   0.151s]     output: 'v2.1 ⏎ >'\n[   0.151s] @if \"v2\" → TRUE, running this branch\n[   0.151s] ▶ step 3: send `run` (until \"DONE\", timeout 600000 ms)\n[   0.302s]   ✓ step 3 finished: matched \"DONE\" after 151 ms\n[   0.302s]     output: 'DONE'\n[   0.302s] Run finished: 2 command(s) sent\n"
+  }
+ },
+ {
+  "script": "ver\n@until \"> \"\n@if \"v2\"\n  run\n@else\n  @fail bad\n@end\n",
+  "replies": [
+   "v1\n> "
+  ],
+  "prompts": [
+   {
+    "step_index": 0,
+    "command": "ver",
+    "wait_description": "until \"> \", timeout 10000 ms"
+   },
+   null
+  ],
+  "messages": [
+   "FAIL: bad"
+  ],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 2 commands, 1 smart wait, 1 @if block",
+   "[   0.000s] ▶ step 1: send `ver` (until \"> \", timeout 10000 ms)",
+   "[   0.151s]   ✓ step 1 finished: matched \"> \" after 151 ms",
+   "[   0.151s]     output: 'v1 ⏎ >'",
+   "[   0.151s] @if \"v2\" → false",
+   "[   0.151s] @else → running this branch",
+   "[   0.151s] ✗ @fail bad — stopping run",
+   "[   0.151s] Run finished: 1 command(s) sent, 1 check(s) failed"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": false,
+   "aborted": false,
+   "abort_reason": "",
+   "passed_steps": 1,
+   "failed_steps": 1,
+   "total_steps": 2,
+   "skipped_steps": 1,
+   "full_expected_log": "",
+   "full_actual_log": "v1\n> ",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 2,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "ver",
+     "expected_output": "",
+     "actual_output": "v1\n> ",
+     "passed": true,
+     "duration_ms": 151,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 2,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "@if \"v2\"",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "if",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 2,
+     "command": "run",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": true,
+     "kind": "command",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 3,
+     "command": "@else",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "else",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 4,
+     "command": "@fail bad",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": false,
+     "duration_ms": 0,
+     "error": "bad",
+     "skipped": false,
+     "kind": "fail",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 5,
+     "command": "@end",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": true,
+     "kind": "end",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: FAIL (1/2 steps passed, 1 failed, 1 skipped)\n\nStep 1: [PASS] `ver` (151 ms, not compared to baseline)\nStep 3: [SKIP] `run` (not executed)\nStep 5: [FAIL] `@fail bad` (0 ms)\n  Error: bad\n\n# Run Trace\n[   0.000s] Run started (check) — 2 commands, 1 smart wait, 1 @if block\n[   0.000s] ▶ step 1: send `ver` (until \"> \", timeout 10000 ms)\n[   0.151s]   ✓ step 1 finished: matched \"> \" after 151 ms\n[   0.151s]     output: 'v1 ⏎ >'\n[   0.151s] @if \"v2\" → false\n[   0.151s] @else → running this branch\n[   0.151s] ✗ @fail bad — stopping run\n[   0.151s] Run finished: 1 command(s) sent, 1 check(s) failed\n"
+  }
+ },
+ {
+  "script": "a\n@until \"x\"\n@timeout 3s\n@on_timeout continue\n@if timeout\n  @log t/o\n@end\nb\n",
+  "replies": [
+   "",
+   "b"
+  ],
+  "prompts": [
+   {
+    "step_index": 0,
+    "command": "a",
+    "wait_description": "until \"x\", timeout 3000 ms"
+   },
+   {
+    "step_index": 4,
+    "command": "b",
+    "wait_description": "fixed wait 500 ms"
+   },
+   null
+  ],
+  "messages": [
+   "t/o"
+  ],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 2 commands, 1 smart wait, 1 @if block",
+   "[   0.000s] ▶ step 1: send `a` (until \"x\", timeout 3000 ms)",
+   "[   3.001s]   ⏱ step 1 timed out (waiting for \"x\") — continuing (@on_timeout continue)",
+   "[   3.001s]     output: (nothing)",
+   "[   3.001s] @if timeout → TRUE, running this branch",
+   "[   3.001s] @log t/o",
+   "[   3.001s] ▶ step 5: send `b` (fixed wait 500 ms)",
+   "[   3.501s]   ✓ step 5 finished: after 500 ms (fixed wait)",
+   "[   3.501s]     output: 'b'",
+   "[   3.501s] Run finished: 2 command(s) sent"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": true,
+   "aborted": false,
+   "abort_reason": "",
+   "passed_steps": 2,
+   "failed_steps": 0,
+   "total_steps": 2,
+   "skipped_steps": 0,
+   "full_expected_log": "",
+   "full_actual_log": "b",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 1,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "a",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 3001,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "@if timeout",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "if",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 2,
+     "command": "@log t/o",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "log",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 3,
+     "command": "@end",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "end",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 4,
+     "command": "b",
+     "expected_output": "",
+     "actual_output": "b",
+     "passed": true,
+     "duration_ms": 500,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 1,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: PASS (2/2 steps passed, 0 failed)\n\nStep 1: [PASS] `a` (3001 ms, not compared to baseline)\nStep 5: [PASS] `b` (500 ms, not compared to baseline)\n\n# Run Trace\n[   0.000s] Run started (check) — 2 commands, 1 smart wait, 1 @if block\n[   0.000s] ▶ step 1: send `a` (until \"x\", timeout 3000 ms)\n[   3.001s]   ⏱ step 1 timed out (waiting for \"x\") — continuing (@on_timeout continue)\n[   3.001s]     output: (nothing)\n[   3.001s] @if timeout → TRUE, running this branch\n[   3.001s] @log t/o\n[   3.001s] ▶ step 5: send `b` (fixed wait 500 ms)\n[   3.501s]   ✓ step 5 finished: after 500 ms (fixed wait)\n[   3.501s]     output: 'b'\n[   3.501s] Run finished: 2 command(s) sent\n"
+  }
+ },
+ {
+  "script": "a\n@idle 200\nb\n@wait 50\n",
+  "replies": [
+   "lots\nof\ntext",
+   "y"
+  ],
+  "prompts": [
+   {
+    "step_index": 0,
+    "command": "a",
+    "wait_description": "quiet for 200 ms, timeout 10000 ms"
+   },
+   {
+    "step_index": 1,
+    "command": "b",
+    "wait_description": "fixed wait 50 ms"
+   },
+   null
+  ],
+  "messages": [],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 2 commands, 1 smart wait",
+   "[   0.000s] ▶ step 1: send `a` (quiet for 200 ms, timeout 10000 ms)",
+   "[   0.201s]   ✓ step 1 finished: output quiet for 200 ms (after 201 ms)",
+   "[   0.201s]     output: 'lots ⏎ of ⏎ text'",
+   "[   0.201s] ▶ step 2: send `b` (fixed wait 50 ms)",
+   "[   0.252s]   ✓ step 2 finished: after 51 ms (fixed wait)",
+   "[   0.252s]     output: 'y'",
+   "[   0.252s] Run finished: 2 command(s) sent"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": true,
+   "aborted": false,
+   "abort_reason": "",
+   "passed_steps": 2,
+   "failed_steps": 0,
+   "total_steps": 2,
+   "skipped_steps": 0,
+   "full_expected_log": "",
+   "full_actual_log": "lots\nof\ntexty",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 3,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "a",
+     "expected_output": "",
+     "actual_output": "lots\nof\ntext",
+     "passed": true,
+     "duration_ms": 201,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 3,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "b",
+     "expected_output": "",
+     "actual_output": "y",
+     "passed": true,
+     "duration_ms": 51,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 1,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: PASS (2/2 steps passed, 0 failed)\n\nStep 1: [PASS] `a` (201 ms, not compared to baseline)\nStep 2: [PASS] `b` (51 ms, not compared to baseline)\n\n# Run Trace\n[   0.000s] Run started (check) — 2 commands, 1 smart wait\n[   0.000s] ▶ step 1: send `a` (quiet for 200 ms, timeout 10000 ms)\n[   0.201s]   ✓ step 1 finished: output quiet for 200 ms (after 201 ms)\n[   0.201s]     output: 'lots ⏎ of ⏎ text'\n[   0.201s] ▶ step 2: send `b` (fixed wait 50 ms)\n[   0.252s]   ✓ step 2 finished: after 51 ms (fixed wait)\n[   0.252s]     output: 'y'\n[   0.252s] Run finished: 2 command(s) sent\n"
+  }
+ },
+ {
+  "script": "@repeat 3\n  s\n  @if \"R\"\n    @break\n  @end\n  @sleep 1s\n@end\n",
+  "replies": [
+   "no",
+   "no",
+   "R"
+  ],
+  "prompts": [
+   {
+    "step_index": 1,
+    "command": "s",
+    "wait_description": "fixed wait 500 ms"
+   },
+   {
+    "step_index": 1,
+    "command": "s",
+    "wait_description": "fixed wait 500 ms"
+   },
+   {
+    "step_index": 1,
+    "command": "s",
+    "wait_description": "fixed wait 500 ms"
+   },
+   null
+  ],
+  "messages": [],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 1 command, 1 @if block, 1 @repeat loop",
+   "[   0.000s] @repeat iteration 1/3",
+   "[   0.000s] ▶ step 2: send `s` (fixed wait 500 ms)",
+   "[   0.500s]   ✓ step 2 finished: after 500 ms (fixed wait)",
+   "[   0.500s]     output: 'no'",
+   "[   0.500s] @if \"R\" → false",
+   "[   0.500s] @sleep 1000 ms",
+   "[   1.500s] @repeat iteration 2/3",
+   "[   1.500s] ▶ step 2: send `s` (fixed wait 500 ms)",
+   "[   2.000s]   ✓ step 2 finished: after 500 ms (fixed wait)",
+   "[   2.000s]     output: 'no'",
+   "[   2.000s] @if \"R\" → false",
+   "[   2.000s] @sleep 1000 ms",
+   "[   3.000s] @repeat iteration 3/3",
+   "[   3.000s] ▶ step 2: send `s` (fixed wait 500 ms)",
+   "[   3.500s]   ✓ step 2 finished: after 500 ms (fixed wait)",
+   "[   3.500s]     output: 'R'",
+   "[   3.500s] @if \"R\" → TRUE, running this branch",
+   "[   3.500s] @break → leaving loop",
+   "[   3.500s] Run finished: 3 command(s) sent"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": true,
+   "aborted": false,
+   "abort_reason": "",
+   "passed_steps": 1,
+   "failed_steps": 0,
+   "total_steps": 1,
+   "skipped_steps": 0,
+   "full_expected_log": "",
+   "full_actual_log": "nonoR",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 1,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "@repeat 3",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "repeat",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "s",
+     "expected_output": "",
+     "actual_output": "R",
+     "passed": true,
+     "duration_ms": 500,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 1,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 2,
+     "command": "@if \"R\"",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "if",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 3,
+     "command": "@break",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "break",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 4,
+     "command": "@end",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "end",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 5,
+     "command": "@sleep 1000",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 1000,
+     "error": null,
+     "skipped": false,
+     "kind": "sleep",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 6,
+     "command": "@end",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": true,
+     "duration_ms": 0,
+     "error": null,
+     "skipped": false,
+     "kind": "end",
+     "compared": false,
+     "counted": false,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: PASS (1/1 steps passed, 0 failed)\n\nStep 2: [PASS] `s` (500 ms, not compared to baseline)\n\n# Run Trace\n[   0.000s] Run started (check) — 1 command, 1 @if block, 1 @repeat loop\n[   0.000s] @repeat iteration 1/3\n[   0.000s] ▶ step 2: send `s` (fixed wait 500 ms)\n[   0.500s]   ✓ step 2 finished: after 500 ms (fixed wait)\n[   0.500s]     output: 'no'\n[   0.500s] @if \"R\" → false\n[   0.500s] @sleep 1000 ms\n[   1.500s] @repeat iteration 2/3\n[   1.500s] ▶ step 2: send `s` (fixed wait 500 ms)\n[   2.000s]   ✓ step 2 finished: after 500 ms (fixed wait)\n[   2.000s]     output: 'no'\n[   2.000s] @if \"R\" → false\n[   2.000s] @sleep 1000 ms\n[   3.000s] @repeat iteration 3/3\n[   3.000s] ▶ step 2: send `s` (fixed wait 500 ms)\n[   3.500s]   ✓ step 2 finished: after 500 ms (fixed wait)\n[   3.500s]     output: 'R'\n[   3.500s] @if \"R\" → TRUE, running this branch\n[   3.500s] @break → leaving loop\n[   3.500s] Run finished: 3 command(s) sent\n"
+  }
+ },
+ {
+  "script": "a\nb\n",
+  "replies": [
+   "x"
+  ],
+  "stop_after": 1,
+  "prompts": [
+   {
+    "step_index": 0,
+    "command": "a",
+    "wait_description": "fixed wait 500 ms"
+   },
+   {
+    "step_index": 1,
+    "command": "b",
+    "wait_description": "fixed wait 500 ms"
+   }
+  ],
+  "messages": [],
+  "finished": true,
+  "trace": [
+   "[   0.000s] Run started (check) — 2 commands",
+   "[   0.000s] ▶ step 1: send `a` (fixed wait 500 ms)",
+   "[   0.500s]   ✓ step 1 finished: after 500 ms (fixed wait)",
+   "[   0.500s]     output: 'x'",
+   "[   0.500s] ▶ step 2: send `b` (fixed wait 500 ms)",
+   "[   0.500s] ■ Aborted: Dry run stopped",
+   "[   0.500s] Run finished: 2 command(s) sent, 1 check(s) failed — aborted (Dry run stopped)"
+  ],
+  "result": {
+   "workflow_name": "dry",
+   "passed": false,
+   "aborted": true,
+   "abort_reason": "Dry run stopped",
+   "passed_steps": 1,
+   "failed_steps": 1,
+   "total_steps": 2,
+   "skipped_steps": 0,
+   "full_expected_log": "",
+   "full_actual_log": "x",
+   "full_diff_stats": {
+    "equal_lines": 0,
+    "changed_lines": 0,
+    "missing_lines": 0,
+    "extra_lines": 1,
+    "hunk_count": 1,
+    "is_identical": false,
+    "has_both": false
+   },
+   "steps": [
+    {
+     "step_index": 0,
+     "command": "a",
+     "expected_output": "",
+     "actual_output": "x",
+     "passed": true,
+     "duration_ms": 500,
+     "error": null,
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 1,
+      "hunk_count": 1,
+      "is_identical": false,
+      "has_both": false
+     }
+    },
+    {
+     "step_index": 1,
+     "command": "b",
+     "expected_output": "",
+     "actual_output": "",
+     "passed": false,
+     "duration_ms": 0,
+     "error": "Dry run stopped",
+     "skipped": false,
+     "kind": "command",
+     "compared": false,
+     "counted": true,
+     "diff_stats": {
+      "equal_lines": 0,
+      "changed_lines": 0,
+      "missing_lines": 0,
+      "extra_lines": 0,
+      "hunk_count": 0,
+      "is_identical": false,
+      "has_both": false
+     }
+    }
+   ],
+   "report": "# Workflow Unit Test Report: dry\n# Result: ABORTED (1/2 steps passed, 1 failed)\n# Abort Reason: Dry run stopped\n\nStep 1: [PASS] `a` (500 ms, not compared to baseline)\nStep 2: [FAIL] `b` (0 ms, not compared to baseline)\n  Error: Dry run stopped\n\n# Run Trace\n[   0.000s] Run started (check) — 2 commands\n[   0.000s] ▶ step 1: send `a` (fixed wait 500 ms)\n[   0.500s]   ✓ step 1 finished: after 500 ms (fixed wait)\n[   0.500s]     output: 'x'\n[   0.500s] ▶ step 2: send `b` (fixed wait 500 ms)\n[   0.500s] ■ Aborted: Dry run stopped\n[   0.500s] Run finished: 2 command(s) sent, 1 check(s) failed — aborted (Dry run stopped)\n"
+  }
+ }
+]
