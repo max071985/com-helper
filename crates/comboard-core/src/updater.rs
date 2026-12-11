@@ -922,9 +922,13 @@ pub fn launch_windows_self_update(source_exe: &Path, target_exe: &Path, cleanup_
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // A hidden console, NOT DETACHED_PROCESS: without any console the script's
+        // `tasklist | findstr` wait never returns, so the swap never happened (the
+        // v0.1.0 Python updater had this bug). CREATE_NEW_PROCESS_GROUP keeps the
+        // script independent of the app's console signals once the app exits.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     cmd.spawn().map_err(|e| UpdateError(format!("Could not start the update: {e}")))?;
     Ok(bat)
