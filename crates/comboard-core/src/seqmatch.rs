@@ -66,9 +66,9 @@ impl<'a, T: Eq + Hash> SequenceMatcher<'a, T> {
         let (a, b) = (self.a, self.b);
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
         let mut j2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
+        for (i, item) in a.iter().enumerate().take(ahi).skip(alo) {
             let mut newj2len: HashMap<usize, usize> = HashMap::new();
-            if let Some(js) = self.b2j.get(&a[i]) {
+            if let Some(js) = self.b2j.get(item) {
                 for &j in js {
                     if j < blo {
                         continue;
@@ -188,15 +188,15 @@ impl<'a, T: Eq + Hash> SequenceMatcher<'a, T> {
         let last = codes.len() - 1;
         if codes[last].tag == Tag::Equal {
             let c = codes[last];
-            codes[last] = Opcode { tag: c.tag, i1: c.i1, i2: c.i2.min(c.i1 + n), j1: c.j1, j2: c.j2.min(c.j1 + n) };
+            codes[last] = Opcode { tag: c.tag, i1: c.i1, i2: c.i2.min(c.i1.saturating_add(n)), j1: c.j1, j2: c.j2.min(c.j1.saturating_add(n)) };
         }
-        let nn = n + n;
+        let nn = n.saturating_add(n);
         let mut groups = Vec::new();
         let mut group = Vec::new();
         for c in codes {
             let (mut i1, mut j1) = (c.i1, c.j1);
             if c.tag == Tag::Equal && c.i2 - c.i1 > nn {
-                group.push(Opcode { tag: c.tag, i1, i2: c.i2.min(i1 + n), j1, j2: c.j2.min(j1 + n) });
+                group.push(Opcode { tag: c.tag, i1, i2: c.i2.min(i1.saturating_add(n)), j1, j2: c.j2.min(j1.saturating_add(n)) });
                 groups.push(std::mem::take(&mut group));
                 i1 = i1.max(c.i2.saturating_sub(n));
                 j1 = j1.max(c.j2.saturating_sub(n));

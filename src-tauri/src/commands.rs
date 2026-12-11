@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use comboard_core::conditions;
@@ -384,9 +384,6 @@ fn json_filters() -> Vec<FileFilter> {
 async fn import_workflow(app: AppHandle) -> Res<Option<Workflow>> {
     blocking(move || {
         let Some(path) = pick_file(&app, "Import Workflow", &json_filters(), None)? else { return Ok(None) };
-        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_READ_BYTES) {
-            return Err(format!("{} is larger than {} MiB and cannot be imported.", path.display(), MAX_READ_BYTES >> 20));
-        }
         WorkflowStore::import_workflow(&path).map(Some).map_err(|e| format!("Could not import workflow: {e}"))
     })
     .await
@@ -412,13 +409,13 @@ fn open_guide(app: AppHandle) -> Res<()> {
     let path = guide_path();
     let current = fs::read_to_string(&path).ok();
     if current.as_deref() != Some(GUIDE_HTML) {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("Could not prepare the guide: {e}"))?;
-        }
-        fs::write(&path, GUIDE_HTML).map_err(|e| format!("Could not prepare the guide: {e}"))?;
+        comboard_core::workflow::store::write_atomic(&path, GUIDE_HTML, "guide_")
+            .map_err(|e| format!("Could not prepare the guide: {e}"))?;
     }
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| format!("Could not open the guide: {e}"))
 }
+
+const MAX_UI_SETTINGS_BYTES: usize = 256 * 1024;
 
 #[tauri::command]
 fn get_ui_settings(state: State<'_, AppState>) -> Value {
@@ -429,6 +426,10 @@ fn get_ui_settings(state: State<'_, AppState>) -> Value {
 fn save_ui_settings(state: State<'_, AppState>, ui: Value) -> Res<()> {
     if !ui.is_object() {
         return Err("UI settings must be a JSON object.".into());
+    }
+    let encoded_len = serde_json::to_string(&ui).map_err(|e| format!("Invalid UI settings: {e}"))?.len();
+    if encoded_len > MAX_UI_SETTINGS_BYTES {
+        return Err("UI settings are too large.".into());
     }
     state.settings.save_ui(ui).map_err(|e| format!("Could not save settings: {e}"))
 }
@@ -443,6 +444,12 @@ fn get_update_settings(state: State<'_, AppState>) -> UpdateSettings {
 #[tauri::command]
 fn save_update_settings(state: State<'_, AppState>, mut settings: UpdateSettings) -> Res<()> {
     settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
+    {
+        let mut guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_ref().is_some_and(|c| !c.repo_slug.eq_ignore_ascii_case(&settings.repo_slug)) {
+            *guard = None;
+        }
+    }
     state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
 }
 
@@ -502,11 +509,28 @@ fn download_with_progress(app: &AppHandle, cancel: &std::sync::atomic::AtomicBoo
     download_release_asset(&UreqTransport, asset, dest, &mut progress, cancel, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())
 }
 
+struct UpdateGuard<'a>(&'a AtomicBool);
+
+impl<'a> UpdateGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Res<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self(flag))
+            .map_err(|_| "An update download or installation is already in progress.".to_string())
+    }
+}
+
+impl Drop for UpdateGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Download a release asset of the last check into a folder the user picks; `None` if they cancel.
 #[tauri::command]
 async fn download_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<Option<String>> {
     blocking(move || {
         let state = app.state::<AppState>();
+        let _guard = UpdateGuard::acquire(&state.update_busy)?;
         let asset = cached_asset(&state, &tag_name, &asset_name)?;
         let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
         if let Some(window) = app.get_webview_window("main") {
@@ -528,6 +552,7 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
+        let _guard = UpdateGuard::acquire(&state.update_busy)?;
         let asset = cached_asset(&state, &tag_name, &asset_name)?;
         if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
             return Err("This release has no checksum; use Download… and install manually.".into());
@@ -536,11 +561,12 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
         if let Some(dir) = target.parent().filter(|d| !can_write_directory(d)) {
             return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", dir.display()));
         }
-        let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem).to_string();
-        let staging = safe_staging_subdir(&label, None).map_err(|e| e.to_string())?;
+        let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem);
+        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), None).map_err(|e| e.to_string())?;
         let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
         let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
         let source = if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())? } else { downloaded };
+        state.with_session(&handle, |s, now| s.disconnect(now));
         launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())?;
         Ok(())
     })

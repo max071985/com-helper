@@ -37,6 +37,12 @@ function nowIso(): string {
   return new Date().toISOString().slice(0, 19) + "+00:00";
 }
 
+export function sanitizeContextLines(v: unknown): number {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return DEFAULT_DIFF_OPTIONS.context_lines;
+  return Math.max(0, Math.min(50, Math.trunc(n)));
+}
+
 class AppState {
   // ---- environment / boot
   inTauri = inTauri;
@@ -260,7 +266,13 @@ class AppState {
       this.lineEnding = ui.line_ending;
     }
     if (typeof ui.local_echo === "boolean") this.localEcho = ui.local_echo;
-    if (ui.diff_options) this.diffOptions = { ...DEFAULT_DIFF_OPTIONS, ...ui.diff_options };
+    if (ui.diff_options) {
+      this.diffOptions = {
+        ...DEFAULT_DIFF_OPTIONS,
+        ...ui.diff_options,
+        context_lines: sanitizeContextLines(ui.diff_options.context_lines ?? DEFAULT_DIFF_OPTIONS.context_lines),
+      };
+    }
     if (typeof ui.workflow_panel_open === "boolean") this.panelOpen = ui.workflow_panel_open;
     this.lastWorkflowId = ui.last_workflow_id;
   }
@@ -283,7 +295,7 @@ class AppState {
       },
       line_ending: this.lineEnding,
       local_echo: this.localEcho,
-      diff_options: { ...this.diffOptions },
+      diff_options: { ...this.diffOptions, context_lines: sanitizeContextLines(this.diffOptions.context_lines) },
       workflow_panel_open: this.panelOpen,
       last_workflow_id: this.selectedKey && this.selectedKey !== RECORDED_KEY ? this.selectedKey : undefined,
     };
@@ -487,7 +499,10 @@ class AppState {
       return;
     }
     try {
-      const opts = $state.snapshot(this.diffOptions) as DiffOptions;
+      const opts = {
+        ...($state.snapshot(this.diffOptions) as DiffOptions),
+        context_lines: sanitizeContextLines(this.diffOptions.context_lines),
+      };
       const d = await api.diff(opts);
       if (seq !== this.diffSeq) return;
       this.diff = d;
@@ -518,7 +533,11 @@ class AppState {
       return;
     }
     try {
-      const text = await api.diffReport($state.snapshot(this.diffOptions) as DiffOptions);
+      const opts = {
+        ...($state.snapshot(this.diffOptions) as DiffOptions),
+        context_lines: sanitizeContextLines(this.diffOptions.context_lines),
+      };
+      const text = await api.diffReport(opts);
       const path = await api.saveTextFile(
         "Export Diff Report", "board_diff.diff",
         [{ name: "Diff files", extensions: ["diff", "patch"] }, { name: "Text files", extensions: ["txt"] }, { name: "All files", extensions: ["*"] }],
@@ -749,6 +768,7 @@ class AppState {
     if (!step) return false;
     this.setSteps([...this.editSteps, step]);
     this.dirty = true;
+    this.lastResult = null;
     this.selectedStep = this.editSteps.length - 1;
     return true;
   }
@@ -773,6 +793,7 @@ class AppState {
     next[idx] = updated;
     this.setSteps(next);
     this.dirty = true;
+    this.lastResult = null;
   }
 
   removeStep(): void {

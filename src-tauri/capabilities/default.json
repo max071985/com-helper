@@ -6,7 +6,6 @@
   "permissions": [
     "core:default",
     "dialog:allow-ask",
-    "dialog:allow-message",
-    "dialog:allow-confirm"
+    "dialog:allow-message"
   ]
 }

@@ -1,6 +1,6 @@
 //! Managed application state shared by the commands and the polling thread.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -19,6 +19,10 @@ pub struct AppState {
     pub dry_run: Mutex<Option<DryRunSession>>,
     /// Set by `cancel_download`, polled by the downloader.
     pub cancel: AtomicBool,
+    /// True while a release download or install is active.
+    pub update_busy: AtomicBool,
+    /// Set during app exit so background threads stop cleanly.
+    pub shutdown: AtomicBool,
     /// The last result of `check_updates`: the only source of assets `download_release` and
     /// `install_release` will fetch (the webview supplies identifiers, never URLs).
     pub last_check: Mutex<Option<UpdateCheckResult>>,
@@ -40,6 +44,8 @@ impl AppState {
             session: Mutex::new(Session::new(opener, store.clone(), demo)),
             dry_run: Mutex::new(None),
             cancel: AtomicBool::new(false),
+            update_busy: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
             last_check: Mutex::new(None),
             settings: SettingsStore::default(),
             store,
@@ -72,6 +78,13 @@ impl AppState {
         let mut s = self.session();
         let events = s.poll(self.now());
         emit_all(app, events);
+    }
+
+    /// Stop background work and disconnect any open serial port before the app exits.
+    pub fn begin_shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::SeqCst);
+        self.session().disconnect(self.now());
     }
 }
 

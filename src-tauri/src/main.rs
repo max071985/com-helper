@@ -4,6 +4,7 @@
 mod commands;
 mod state;
 
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
@@ -25,15 +26,27 @@ fn main() {
                 loop {
                     thread::sleep(Duration::from_millis(40));
                     let state = handle.state::<state::AppState>();
+                    if state.shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     state.poll_and_emit(&handle);
                 }
             })?;
             Ok(())
         })
         .invoke_handler(commands::handler())
-        .run(tauri::generate_context!());
-    if let Err(e) = result {
-        eprintln!("COM Board Diff failed to start: {e}");
-        std::process::exit(1);
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => {
+            app.run(|handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    handle.state::<state::AppState>().begin_shutdown();
+                }
+            });
+        }
+        Err(e) => {
+            eprintln!("COM Board Diff failed to start: {e}");
+            std::process::exit(1);
+        }
     }
 }

@@ -74,9 +74,11 @@ fn store_round_trips_and_imports_both_formats() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+type Route = (String, u16, Vec<(String, String)>, Vec<u8>);
+
 /// Serves canned responses per URL and records what was requested.
 struct Fake {
-    routes: Vec<(String, u16, Vec<(String, String)>, Vec<u8>)>,
+    routes: Vec<Route>,
     seen: Mutex<Vec<String>>,
 }
 
@@ -206,7 +208,66 @@ fn release_download_urls_must_belong_to_the_configured_repo() {
         "https://api.github.com/repos/evil/repo/releases/assets/1",
         "https://objects.githubusercontent.com/owner/repo/releases/download/v1/a.exe",
         "http://github.com/owner/repo/releases/download/v1/a.exe",
+        "https://github.com/owner/repo/releases/download/v1/%2e%2e/a.exe",
+        "https://github.com/owner/repo/releases/download/v1/a%2f..%5cb.exe",
+        r"https://github.com/owner/repo/releases/download/v1\a.exe",
     ] {
         assert!(validate_release_download_url(bad, slug).is_err(), "{bad}");
     }
+    assert!(validate_release_download_url("HTTPS://github.com:443/owner/repo/releases/download/v1/App.exe", slug).is_ok());
+}
+
+#[test]
+fn url_and_filename_hardening_blocks_bypass_vectors() {
+    assert!(validate_https_url("https://github.com:443/p", HostSet::Web).is_ok());
+    assert!(validate_https_url("HTTPS://GitHub.com./x", HostSet::Web).is_ok());
+    for bad_url in [
+        r"https://evil.com\.githubusercontent.com/x",
+        "https://a..githubusercontent.com/x",
+        "https://-a.githubusercontent.com/x",
+        "https://github.com:8443/x",
+        "https://github.com/a b",
+        "https://github.com/a\r\nb",
+    ] {
+        assert!(validate_https_url(bad_url, HostSet::Download).is_err(), "{bad_url}");
+    }
+
+    let dir = temp_dir("hardening");
+    let fake = Fake { routes: vec![], seen: Mutex::new(vec![]) };
+    for bad_name in ["CON.exe", "nul.zip", "C:evil.exe", "app.exe:stream", ".exe", "bad..exe "] {
+        let a = ReleaseAsset {
+            name: bad_name.into(),
+            download_url: "https://github.com/o/r/releases/download/v1/App.exe".into(),
+            size: 0,
+            content_type: String::new(),
+            digest: String::new(),
+        };
+        assert!(
+            download_release_asset(&fake, &a, &dir, &mut |_, _| {}, &AtomicBool::new(false), MAX_DOWNLOAD_BYTES).is_err(),
+            "{bad_name}"
+        );
+    }
+
+    let zip_path = dir.join("bad_entry.zip");
+    {
+        let mut zw = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("CON.exe", opts).unwrap();
+        zw.write_all(b"x").unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(extract_exe_from_zip(&zip_path, &dir, MAX_DOWNLOAD_BYTES).is_err());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn read_json_rejects_oversized_files() {
+    let dir = temp_dir("bigjson");
+    let path = dir.join("huge.json");
+    let f = std::fs::File::create(&path).unwrap();
+    f.set_len(comboard_core::workflow::store::MAX_JSON_FILE_BYTES + 1).unwrap();
+    let err = WorkflowStore::import_workflow(&path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    let _ = std::fs::remove_dir_all(dir);
 }

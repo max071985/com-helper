@@ -54,7 +54,8 @@
   let checkSeq = 0;
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  let dirty = $derived(text !== script);
+  const initialScript = $derived(script.replace(/\r\n?/g, "\n"));
+  let dirty = $derived(text !== initialScript);
   let lineCount = $derived(text.split("\n").length);
   let html = $derived(highlightScript(text, errorLine));
   let snippet = $derived(SNIPPETS[snippetIdx]);
@@ -63,7 +64,7 @@
   $effect(() => {
     if (!open) return;
     untrack(() => {
-      text = script;
+      text = initialScript;
       sample = seedSample || DEFAULT_SAMPLE;
       errorLine = null;
       views = [];

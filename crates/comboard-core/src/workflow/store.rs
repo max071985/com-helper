@@ -1,7 +1,7 @@
 //! `workflows.json` storage, import and export, in the same format as the Python app.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,9 +28,19 @@ pub fn default_workflows_path() -> PathBuf {
     app_data_file("workflows.json")
 }
 
-/// Read a JSON file (a UTF-8 byte-order mark is tolerated).
+pub const MAX_JSON_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a JSON file (a UTF-8 byte-order mark is tolerated), capped at `MAX_JSON_FILE_BYTES`.
 pub fn read_json(path: &Path) -> io::Result<Value> {
-    let text = fs::read_to_string(path)?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(MAX_JSON_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_JSON_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("JSON file exceeds {} MiB limit", MAX_JSON_FILE_BYTES >> 20),
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
@@ -56,6 +66,8 @@ pub fn write_atomic(path: &Path, text: &str, prefix: &str) -> io::Result<()> {
 #[derive(Debug, Clone)]
 pub struct WorkflowStore {
     pub path: PathBuf,
+    /// Serializes read-modify-write mutations (`upsert` / `delete`).
+    lock: Arc<Mutex<()>>,
     /// Set when an unreadable `workflows.json` was moved aside; handed out once by `take_warning`.
     warning: Arc<Mutex<Option<String>>>,
 }
@@ -68,7 +80,7 @@ impl Default for WorkflowStore {
 
 impl WorkflowStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, warning: Arc::default() }
+        Self { path, lock: Arc::default(), warning: Arc::default() }
     }
 
     /// The one-time notice about a corrupt `workflows.json` that was backed up, if any.
@@ -118,6 +130,7 @@ impl WorkflowStore {
 
     /// Insert or replace (by id), stamping `updated_at`.
     pub fn upsert(&self, workflow: &mut Workflow) -> io::Result<Vec<Workflow>> {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut workflows = self.load_all()?;
         workflow.updated_at = utc_now_iso();
         match workflows.iter_mut().find(|w| w.id == workflow.id) {
@@ -129,6 +142,7 @@ impl WorkflowStore {
     }
 
     pub fn delete(&self, workflow_id: &str) -> io::Result<Vec<Workflow>> {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let workflows: Vec<Workflow> = self.load_all()?.into_iter().filter(|w| w.id != workflow_id).collect();
         self.save_all(&workflows)?;
         Ok(workflows)

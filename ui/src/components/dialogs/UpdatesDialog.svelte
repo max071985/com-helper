@@ -3,7 +3,7 @@
   import { ask } from "@tauri-apps/plugin-dialog";
   import Modal from "../Modal.svelte";
   import {
-    api, on, EVENTS,
+    api, inTauri, on, EVENTS,
     type UpdateCheckResult, type UpdateSettings, type ReleaseInfo, type ProgressEvent,
   } from "../../lib/api";
   import { formatBytes, errText } from "../../lib/format";
@@ -30,10 +30,12 @@
   let progressLabel = $state("");
   /** Shown before (or without) a successful check, e.g. when GitHub is unreachable. */
   let appVersion = $state("");
-  api.getSnapshot().then((snap) => (appVersion = snap.version)).catch(() => {});
   /** Install & Restart only works from a packaged release build. */
   let packaged = $state(true);
-  api.isPackaged().then((p) => (packaged = p)).catch(() => {});
+  if (inTauri) {
+    api.getSnapshot().then((snap) => (appVersion = snap.version)).catch(() => {});
+    api.isPackaged().then((p) => (packaged = p)).catch(() => {});
+  }
 
   const norm = (v: string) => v.trim().replace(/^[vV]/, "");
   let releases = $derived(result?.available_releases ?? []);
@@ -58,6 +60,11 @@
     error = "";
     info = "";
     try {
+      const slug = settings.repo_slug.trim();
+      if (slug) {
+        await api.saveUpdateSettings({ ...settings, repo_slug: slug });
+        settings.repo_slug = slug;
+      }
       const r = await api.checkUpdates();
       result = r;
       selected = 0;

@@ -128,6 +128,20 @@ pub fn translate(pattern: &str) -> Result<String, String> {
 pub fn compile(pattern: &str) -> Result<Regex, String> {
     RegexBuilder::new(&translate(pattern)?)
         .multi_line(true)
+        .backtrack_limit(200_000)
+        .delegate_size_limit(2 * 1024 * 1024)
         .build()
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backtracking_is_bounded() {
+        let re = compile("(a+)+b").unwrap();
+        let evil = format!("{}c", "a".repeat(30));
+        assert!(re.find(&evil).ok().flatten().is_none());
+    }
 }

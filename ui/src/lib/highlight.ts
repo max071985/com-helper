@@ -1,6 +1,7 @@
 /** Tiny syntax highlighter for the board script language (output is HTML-escaped). */
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const esc = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const DIRECTIVE = /^(\s*)(@[A-Za-z_]+)/;
 const TOKEN =

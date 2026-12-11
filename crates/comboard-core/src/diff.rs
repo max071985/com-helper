@@ -140,8 +140,11 @@ pub fn normalize_for_compare(line: &str, options: &DiffOptions) -> String {
     key
 }
 
+/// Character-level highlight spans `(start, end)` for a changed pair of lines.
+pub type InlineSpans = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+
 /// Character-level highlight spans for a changed pair of lines.
-pub fn compute_inline_spans(a: &str, b: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+pub fn compute_inline_spans(a: &str, b: &str) -> InlineSpans {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
     let sm = SequenceMatcher::new(&ac, &bc, false);
@@ -216,7 +219,7 @@ fn filter_diffs_only(rows: Vec<DiffRow>, context_lines: usize) -> Vec<DiffRow> {
     for (idx, row) in rows.iter().enumerate() {
         if row.kind != RowKind::Equal {
             let start = idx.saturating_sub(context_lines);
-            let end = (idx + context_lines + 1).min(rows.len());
+            let end = idx.saturating_add(context_lines).saturating_add(1).min(rows.len());
             keep[start..end].iter_mut().for_each(|k| *k = true);
         }
     }
@@ -269,14 +272,14 @@ pub fn compute_side_by_side_diff(good_text: &str, test_text: &str, opts: &DiffOp
                 }
             }
             Tag::Delete => {
-                for g in op.i1..op.i2 {
-                    rows.push(row(RowKind::Delete, Some(&good[g]), None));
+                for g in &good[op.i1..op.i2] {
+                    rows.push(row(RowKind::Delete, Some(g), None));
                     missing += 1;
                 }
             }
             Tag::Insert => {
-                for t in op.j1..op.j2 {
-                    rows.push(row(RowKind::Insert, None, Some(&test[t])));
+                for t in &test[op.j1..op.j2] {
+                    rows.push(row(RowKind::Insert, None, Some(t)));
                     extra += 1;
                 }
             }
@@ -371,4 +374,16 @@ pub fn segments(text: &str, spans: &[(usize, usize)]) -> Vec<Segment> {
         out.push(Segment { text: chars[pos.min(chars.len())..].iter().collect(), hl: false });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_lines_saturates_without_overflow() {
+        let opts = DiffOptions { diffs_only: true, context_lines: usize::MAX, ..DiffOptions::default() };
+        let res = compute_side_by_side_diff("a\nb\nc", "a\nx\nc", &opts);
+        assert_eq!(res.stats.changed_lines, 1);
+    }
 }

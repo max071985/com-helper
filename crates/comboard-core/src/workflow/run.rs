@@ -155,9 +155,7 @@ pub fn evaluate_step(
     let diff_result = compute_side_by_side_diff(expected_output, actual_output, opts);
     let passed = if error.is_some() {
         false
-    } else if !compare {
-        true
-    } else if filtered_lines(expected_output, opts).is_empty() && filtered_lines(actual_output, opts).is_empty() {
+    } else if !compare || (filtered_lines(expected_output, opts).is_empty() && filtered_lines(actual_output, opts).is_empty()) {
         true
     } else {
         diff_result.stats.is_identical

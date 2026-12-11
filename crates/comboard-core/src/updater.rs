@@ -98,6 +98,18 @@ pub fn validate_repo_slug(slug: &str) -> Result<String, UpdateError> {
     Ok(cleaned.to_string())
 }
 
+/// True if `host` is a syntactically valid ASCII DNS hostname.
+fn is_valid_dns_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.split('.').all(|lbl| {
+            !lbl.is_empty()
+                && lbl.len() <= 63
+                && lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !lbl.starts_with('-')
+                && !lbl.ends_with('-')
+        })
+}
+
 /// True if `hostname` is an allowed GitHub host (or a CDN subdomain, for downloads).
 pub fn is_trusted_github_host(hostname: &str, set: HostSet) -> bool {
     let lower = pytext::strip(hostname).to_lowercase();
@@ -108,7 +120,10 @@ pub fn is_trusted_github_host(hostname: &str, set: HostSet) -> bool {
     if set.hosts().contains(&host) {
         return true;
     }
-    set == HostSet::Download && host.len() > ".githubusercontent.com".len() && host.ends_with(".githubusercontent.com")
+    set == HostSet::Download
+        && is_valid_dns_host(host)
+        && host.len() > ".githubusercontent.com".len()
+        && host.ends_with(".githubusercontent.com")
 }
 
 /// The parts of `urllib.parse.urlsplit` the validator needs.
@@ -117,6 +132,7 @@ struct UrlParts {
     username: Option<String>,
     password: Option<String>,
     hostname: Option<String>,
+    port: Option<String>,
 }
 
 fn urlsplit(url: &str) -> Result<UrlParts, UpdateError> {
@@ -152,24 +168,38 @@ fn urlsplit(url: &str) -> Result<UrlParts, UpdateError> {
             None => (Some(u.to_string()), None),
         },
     };
-    let host = if let Some(bracketed) = hostport.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
+    let (host, port) = if let Some(bracketed) = hostport.strip_prefix('[') {
+        match bracketed.split_once(']') {
+            Some((h, rest)) => (h, rest.strip_prefix(':').map(str::to_string)),
+            None => ("", None),
+        }
     } else {
-        hostport.split(':').next().unwrap_or("")
+        match hostport.split_once(':') {
+            Some((h, p)) => (h, Some(p.to_string())),
+            None => (hostport, None),
+        }
     };
     let hostname = (!host.is_empty()).then(|| host.to_lowercase());
-    Ok(UrlParts { scheme, username, password, hostname })
+    Ok(UrlParts { scheme, username, password, hostname, port })
 }
 
 /// Validate a credential-free HTTPS URL on a trusted GitHub host.
 pub fn validate_https_url(url: &str, set: HostSet) -> Result<String, UpdateError> {
     let cleaned = pytext::strip(url);
+    if cleaned.chars().any(|c| c == '\\' || c.is_control() || c.is_whitespace()) {
+        return err(format!("Refusing URL containing invalid characters: {}", pytext::repr(url)));
+    }
     let parts = urlsplit(cleaned)?;
     if parts.scheme != "https" {
         return err(format!("Refusing non-HTTPS URL: {}", pytext::repr(url)));
     }
     if parts.username.is_some() || parts.password.is_some() {
         return err("Refusing URL containing embedded credentials.");
+    }
+    if let Some(port) = parts.port.as_deref() {
+        if port != "443" {
+            return err(format!("Refusing non-standard HTTPS port in URL: {}", pytext::repr(url)));
+        }
     }
     let hostname = parts.hostname.unwrap_or_default();
     if !is_trusted_github_host(&hostname, set) {
@@ -443,6 +473,8 @@ impl Default for SettingsStore {
     }
 }
 
+static SETTINGS_LOCK: LazyLock<std::sync::Mutex<()>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
 impl SettingsStore {
     fn raw(&self) -> Value {
         if !self.path.exists() {
@@ -473,6 +505,7 @@ impl SettingsStore {
     }
 
     fn write_section(&self, key: &str, value: Value) -> io::Result<()> {
+        let _guard = SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let raw = self.raw();
         let mut out = serde_json::Map::new();
         out.insert("schema_version".into(), json!(SETTINGS_SCHEMA_VERSION));
@@ -549,11 +582,12 @@ fn join_location(current: &str, location: &str) -> String {
     if let Some(rest) = loc.strip_prefix("//") {
         return format!("https://{rest}");
     }
-    let origin_end = current.find("://").map(|i| i + 3).and_then(|s| current[s..].find('/').map(|j| s + j)).unwrap_or(current.len());
+    let base_url = current.split(['?', '#']).next().unwrap_or(current);
+    let origin_end = base_url.find("://").map(|i| i + 3).and_then(|s| base_url[s..].find('/').map(|j| s + j)).unwrap_or(base_url.len());
     if loc.starts_with('/') {
-        format!("{}{loc}", &current[..origin_end])
+        format!("{}{loc}", &base_url[..origin_end])
     } else {
-        let base = current.rfind('/').filter(|&i| i >= origin_end).map_or(current, |i| &current[..=i]);
+        let base = base_url.rfind('/').filter(|&i| i >= origin_end).map_or(base_url, |i| &base_url[..=i]);
         format!("{base}{loc}")
     }
 }
@@ -671,7 +705,41 @@ pub fn check_for_updates(
 
 fn safe_file_name(name: &str) -> Result<String, UpdateError> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    if base.is_empty() || base == "." || base == ".." {
+    if base.is_empty()
+        || base == "."
+        || base == ".."
+        || base.starts_with(['.', ' '])
+        || base.ends_with(['.', ' '])
+        || base.chars().any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return err(format!("Invalid asset filename: {}", pytext::repr(name)));
+    }
+    let stem = base.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
         return err(format!("Invalid asset filename: {}", pytext::repr(name)));
     }
     Ok(base.to_string())
@@ -682,14 +750,25 @@ fn safe_file_name(name: &str) -> Result<String, UpdateError> {
 pub fn validate_release_download_url(url: &str, repo_slug: &str) -> Result<(), UpdateError> {
     let slug = validate_repo_slug(repo_slug)?.to_lowercase();
     let checked = validate_https_url(url, HostSet::Download)?;
-    let rest = checked.strip_prefix("https://").unwrap_or(&checked);
+    let rest = checked
+        .get(8..)
+        .filter(|_| checked.len() >= 8 && checked[..8].eq_ignore_ascii_case("https://"))
+        .unwrap_or(&checked);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let path = path.split(['?', '#']).next().unwrap_or("").to_lowercase();
-    let ok = !path.split('/').any(|seg| seg == "..") && match host.to_lowercase().trim_end_matches('.') {
-        "github.com" => path.strip_prefix(&format!("{slug}/releases/download/")).is_some_and(|r| !r.is_empty()),
-        "api.github.com" => path.strip_prefix(&format!("repos/{slug}/releases/assets/")).is_some_and(|r| !r.is_empty()),
-        _ => false,
-    };
+    let raw_path = path.split(['?', '#']).next().unwrap_or("");
+    let path_lower = raw_path.to_lowercase();
+    let host_lower = host.to_ascii_lowercase();
+    let host_clean = host_lower.strip_suffix(":443").unwrap_or(&host_lower).trim_end_matches('.');
+    let ok = !raw_path.contains('\\')
+        && !path_lower.contains("%2e")
+        && !path_lower.contains("%2f")
+        && !path_lower.contains("%5c")
+        && !path_lower.split('/').any(|seg| seg == "..")
+        && match host_clean {
+            "github.com" => path_lower.strip_prefix(&format!("{slug}/releases/download/")).is_some_and(|r| !r.is_empty()),
+            "api.github.com" => path_lower.strip_prefix(&format!("repos/{slug}/releases/assets/")).is_some_and(|r| !r.is_empty()),
+            _ => false,
+        };
     if ok {
         Ok(())
     } else {
@@ -710,7 +789,11 @@ pub fn download_release_asset(
     let url = validate_https_url(&asset.download_url, HostSet::Download)?;
     let name = safe_file_name(&asset.name)?;
     fs::create_dir_all(dest_dir).map_err(|e| UpdateError(format!("Download failed: {e}")))?;
+    let resolved_dest = resolve_path(dest_dir);
     let final_path = dest_dir.join(&name);
+    if !resolve_path(&final_path).starts_with(&resolved_dest) {
+        return err(format!("Invalid asset filename: {}", pytext::repr(&asset.name)));
+    }
     let part_path = dest_dir.join(format!("{name}.part"));
     let result = (|| -> Result<PathBuf, UpdateError> {
         let headers = [("Accept", "application/octet-stream".to_string()), ("User-Agent", user_agent())];
@@ -778,6 +861,9 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_dir: &Path, max_bytes: u64) ->
     fs::create_dir_all(dest_dir).map_err(|e| fail(&e))?;
     let file = fs::File::open(zip_path).map_err(|e| fail(&e))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| fail(&e))?;
+    if archive.len() > 10_000 {
+        return err("Archive contains too many entries.");
+    }
     let base = |n: &str| n.rsplit(['/', '\\']).next().unwrap_or("").to_string();
     let mut exes = Vec::new();
     for i in 0..archive.len() {
@@ -798,11 +884,11 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_dir: &Path, max_bytes: u64) ->
     if size > max_bytes {
         return err(format!("Archive entry '{entry_name}' exceeds maximum allowed size ({max_bytes} bytes)."));
     }
-    let safe = base(&entry_name);
-    if safe.is_empty() || safe == "." || safe == ".." {
+    let safe = safe_file_name(&base(&entry_name)).map_err(|_| UpdateError(format!("Invalid executable entry in archive: {}", pytext::repr(&entry_name))))?;
+    let target = dest_dir.join(&safe);
+    if !resolve_path(&target).starts_with(resolve_path(dest_dir)) {
         return err(format!("Invalid executable entry in archive: {}", pytext::repr(&entry_name)));
     }
-    let target = dest_dir.join(&safe);
     let part = dest_dir.join(format!("{safe}.part"));
     let result = (|| -> Result<PathBuf, UpdateError> {
         let mut src = archive.by_index(idx).map_err(|e| fail(&e))?;
@@ -915,10 +1001,20 @@ pub fn launch_windows_self_update(source_exe: &Path, target_exe: &Path, cleanup_
     let script = build_windows_update_script(i64::from(std::process::id()), &src, &dst, cleanup_dir)?;
     let dir = default_updates_dir();
     fs::create_dir_all(&dir).map_err(|e| UpdateError(format!("Could not prepare the update: {e}")))?;
-    let bat = dir.join("apply_update.bat");
+    let bat = dir.join(format!("apply_update_{}.bat", crate::workflow::new_id()));
+    validate_batch_path(&bat, "update_script")?;
     fs::write(&bat, script).map_err(|e| UpdateError(format!("Could not prepare the update: {e}")))?;
-    let mut cmd = std::process::Command::new("cmd.exe");
-    cmd.arg("/c").arg(&bat);
+    #[cfg(windows)]
+    let cmd_exe = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("cmd.exe");
+    #[cfg(not(windows))]
+    let cmd_exe = PathBuf::from("cmd.exe");
+    let mut cmd = std::process::Command::new(&cmd_exe);
+    cmd.arg("/d").arg("/c").arg(&bat).current_dir(&dir);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

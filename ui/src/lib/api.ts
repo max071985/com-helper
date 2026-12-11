@@ -227,7 +227,7 @@ export interface OpenedFile {
 }
 
 export interface SessionSnapshot {
-  version: string; // "0.2.0"
+  version: string; // "0.2.1"
   demo: boolean; // COMBOARD_DEMO=1: a simulated board is offered as port "DEMO"
   connected: boolean;
   config: SerialConfig | null;

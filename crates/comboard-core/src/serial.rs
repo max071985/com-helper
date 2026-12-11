@@ -116,7 +116,9 @@ fn friendly_names() -> std::collections::HashMap<String, String> {
         SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     };
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegQueryValueExW};
+    use windows_sys::Win32::System::Registry::{HKEY, KEY_READ, REG_SZ, RegCloseKey, RegQueryValueExW};
+
+    const PORT_NAME_KEY: [u16; 9] = [b'P' as u16, b'o' as u16, b'r' as u16, b't' as u16, b'N' as u16, b'a' as u16, b'm' as u16, b'e' as u16, 0];
 
     fn from_utf16(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -154,13 +156,21 @@ fn friendly_names() -> std::collections::HashMap<String, String> {
             }
             let mut name_buf = [0u16; 256];
             let mut name_bytes = std::mem::size_of_val(&name_buf) as u32;
-            let name_name: Vec<u16> = "PortName\0".encode_utf16().collect();
-            let ok = RegQueryValueExW(key, name_name.as_ptr(), null(), null_mut(), name_buf.as_mut_ptr().cast(), &mut name_bytes) == 0;
+            let mut value_type = 0u32;
+            let ok = RegQueryValueExW(
+                key,
+                PORT_NAME_KEY.as_ptr(),
+                null(),
+                &mut value_type,
+                name_buf.as_mut_ptr().cast(),
+                &mut name_bytes,
+            ) == 0;
             RegCloseKey(key);
-            if !ok {
+            if !ok || value_type != REG_SZ {
                 continue;
             }
-            let port = from_utf16(&name_buf);
+            let wchar_len = (name_bytes as usize / 2).min(name_buf.len());
+            let port = from_utf16(&name_buf[..wchar_len]);
             if !port.to_ascii_uppercase().starts_with("COM") {
                 continue;
             }
@@ -285,9 +295,40 @@ pub trait PortOpener: Send + Sync {
 /// Opens real serial ports.
 pub struct SystemPorts;
 
+/// Validate a serial port device name before passing it to the OS.
+pub fn validate_port_name(port: &str) -> Result<(), String> {
+    let trimmed = port.trim();
+    if trimmed.is_empty() || trimmed != port || port.contains('\0') || port.contains("..") {
+        return Err(format!("Invalid serial port name: '{}'.", port));
+    }
+    #[cfg(windows)]
+    {
+        let rest = port.strip_prefix(r"\\.\").unwrap_or(port);
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+            return Err(format!("Invalid serial port name: '{}'.", port));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let valid_chars = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'));
+        if let Some(dev_rest) = port.strip_prefix("/dev/") {
+            if !valid_chars(dev_rest) {
+                return Err(format!("Invalid serial port name: '{}'.", port));
+            }
+        } else if !port.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+            return Err(format!("Invalid serial port name: '{}'.", port));
+        }
+    }
+    Ok(())
+}
+
 impl PortOpener for SystemPorts {
     fn open(&self, config: &SerialConfig) -> Result<PortHalves, String> {
         use serialport::{DataBits, FlowControl, Parity, StopBits};
+        validate_port_name(&config.port)?;
+        if config.baudrate == 0 {
+            return Err("Baud rate must be greater than 0.".into());
+        }
         let data_bits = match config.bytesize {
             5 => DataBits::Five,
             6 => DataBits::Six,
@@ -607,5 +648,16 @@ mod tests {
         let mut v = vec!["COM10", "COM2", "COM1"];
         v.sort_by_key(|s| natural_key(s));
         assert_eq!(v, ["COM1", "COM2", "COM10"]);
+    }
+
+    #[test]
+    fn port_name_validation_blocks_traversal_and_unc() {
+        assert!(validate_port_name("COM3").is_ok());
+        assert!(validate_port_name("CNCA0").is_ok());
+        #[cfg(windows)]
+        assert!(validate_port_name(r"\\.\COM12").is_ok());
+        for bad in ["", " ", "COM1\0", "../COM1", r"\\evil\share\foo", r"C:\Windows\foo"] {
+            assert!(validate_port_name(bad).is_err(), "{bad:?}");
+        }
     }
 }

@@ -1,8 +1,11 @@
 <script lang="ts">
-  import { app } from "../../lib/state.svelte";
+  import { app, sanitizeContextLines } from "../../lib/state.svelte";
   const stats = $derived(app.hasBothForStats ? app.diff!.stats : null);
   const tone = $derived({ neutral: "", warn: "badge-warn", fail: "badge-fail", ok: "badge-pass", info: "badge-info" }[app.verdict.tone]);
-  const changed = () => void app.refreshDiff();
+  const changed = () => {
+    app.diffOptions.context_lines = sanitizeContextLines(app.diffOptions.context_lines);
+    void app.refreshDiff();
+  };
 </script>
 
 <div class="bar">
