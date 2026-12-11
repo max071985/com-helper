@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { app, isCommand } from "../../lib/state.svelte";
   import StepInspector from "./StepInspector.svelte";
 
@@ -8,14 +9,30 @@
   let rowEls: Record<number, HTMLElement | undefined> = {};
 
   // Selecting a step loads it into the entry row.
-  $effect(() => {
-    const i = app.selectedStep;
-    if (i === null) return;
+  /** Set once the user types in the entry row; a late describeSteps then leaves the row alone. */
+  let typed = false;
+  function refill(i: number) {
     const s = app.editSteps[i];
     if (!s) return;
     cmd = app.stepsInfo?.views[i]?.display ?? s.command;
     wait = String(s.wait_ms);
     note = s.note;
+  }
+  // A new selection always refills the row.
+  $effect(() => {
+    const i = app.selectedStep;
+    if (i === null) return;
+    typed = false;
+    untrack(() => refill(i));
+  });
+  // Display texts arrive asynchronously (describeSteps): refill until the user starts typing,
+  // so the row never keeps the bare command of a step that has options.
+  $effect(() => {
+    void app.stepsInfo;
+    untrack(() => {
+      const i = app.selectedStep;
+      if (i !== null && !typed) refill(i);
+    });
   });
 
   // Keep the running step in view.
@@ -62,8 +79,8 @@
   <div class="left">
     <div class="meta">
       <label for="wfn" class="muted">Name</label>
-      <input id="wfn" type="text" bind:value={app.wfName} class="name" />
-      <input type="text" bind:value={app.wfDesc} class="desc" placeholder="Description" aria-label="Description" />
+      <input id="wfn" type="text" bind:value={app.wfName} oninput={() => (app.dirty = true)} class="name" />
+      <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description" />
       <button onclick={() => app.saveCurrent()} disabled={!app.inTauri}>Save</button>
       <button onclick={() => app.deleteCurrent()} disabled={!app.editingId}>Delete</button>
       <button onclick={() => app.importWorkflow()} disabled={!app.inTauri}>Import…</button>
@@ -90,11 +107,11 @@
     </div>
 
     <div class="edit">
-      <input type="text" class="mono grow" bind:value={cmd} placeholder="Command or single @directive line"
+      <input type="text" class="mono grow" bind:value={cmd} oninput={() => (typed = true)} placeholder="Command or single @directive line"
         aria-label="Step" onkeydown={(e) => e.key === "Enter" && add()} disabled={disabledEdit} />
       <label class="muted" for="stw">Wait (ms)</label>
-      <input id="stw" type="text" class="w" bind:value={wait} inputmode="numeric" disabled={disabledEdit} />
-      <input type="text" class="note" bind:value={note} placeholder="Note" aria-label="Note" disabled={disabledEdit} />
+      <input id="stw" type="text" class="w" bind:value={wait} oninput={() => (typed = true)} inputmode="numeric" disabled={disabledEdit} />
+      <input type="text" class="note" bind:value={note} oninput={() => (typed = true)} placeholder="Note" aria-label="Note" disabled={disabledEdit} />
       <button onclick={add} disabled={disabledEdit}>+ Add</button>
       <button onclick={() => app.updateStep(cmd, wait, note)} disabled={disabledEdit || app.selectedStep === null}>Update</button>
       <button onclick={() => app.removeStep()} disabled={disabledEdit || app.selectedStep === null}>Remove</button>

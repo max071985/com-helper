@@ -28,7 +28,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      void app.saveCurrent();
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void app.saveCurrent();
     } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       app.jumpHunk(e.key === "ArrowDown" ? 1 : -1);
@@ -36,7 +36,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onbeforeunload={() => app.flushSave()} onpagehide={() => app.flushSave()} />
 
 <div class="app">
   {#if !app.inTauri}

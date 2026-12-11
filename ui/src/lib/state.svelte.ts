@@ -110,6 +110,9 @@ class AppState {
   namePromptOpen = $state(false);
 
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingUi: UiSettings | null = null;
+  /** Unsaved edits to the steps, name or description of the workflow being edited. */
+  dirty = $state(false);
 
   // ================================================================ derived
   get bothLogs(): boolean { return this.logs.good.count > 0 && this.logs.test.count > 0; }
@@ -270,7 +273,7 @@ class AppState {
   // ================================================================ settings
   uiSettings(): UiSettings {
     return {
-      theme: this.themeSetting === "system" ? this.theme : this.themeSetting,
+      theme: this.themeSetting,
       serial: {
         port: this.portSel, baudrate: Number(this.baud) || 115200, bytesize: Number(this.bytesize) || 8,
         parity: this.parity, stopbits: this.stopbits,
@@ -288,7 +291,17 @@ class AppState {
   scheduleSave(ui: UiSettings): void {
     if (!inTauri || !this.loaded) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => { api.saveUiSettings(ui).catch((e) => this.fail("Saving settings", e)); }, 600);
+    this.pendingUi = ui;
+    this.saveTimer = setTimeout(() => this.flushSave(), 600);
+  }
+
+  /** Write any pending settings now (also called when the window is closing). */
+  flushSave(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const ui = this.pendingUi;
+    this.pendingUi = null;
+    if (ui) api.saveUiSettings(ui).catch((e) => this.fail("Saving settings", e));
   }
 
   applyTheme(): void {
@@ -382,7 +395,7 @@ class AppState {
     this.recorded = e.recorded;
     if (was !== null && e.capture === null) {
       if (e.recorded && e.recorded.count > 0) {
-        this.loadKey(RECORDED_KEY);
+        if (!this.dirty) this.loadKey(RECORDED_KEY);
         this.setPill(`Recorded ${e.recorded.count} cmd(s) — ready to replay or save`, "info");
       }
       void this.refreshDiff();
@@ -392,7 +405,11 @@ class AppState {
   async send(slot: Slot, command: string): Promise<boolean> {
     if (!this.cliEnabled(slot)) return false;
     try { await api.sendCommand(slot, command.replace(/[\r\n]+$/, "")); return true; }
-    catch (e) { this.fail("Send failed", e); return false; }
+    catch (e) {
+      // A write failure is already reported in the status bar by the backend.
+      if (!errText(e).startsWith("Write failed (")) this.fail("Send failed", e);
+      return false;
+    }
   }
 
   private onLog(e: LogEvent): void {
@@ -454,6 +471,7 @@ class AppState {
   async pasteLog(slot: Slot): Promise<string | null> {
     try {
       const text = await navigator.clipboard.readText();
+      if (!text) return null;
       await this.setLogText(slot, text);
       return null;
     } catch { return "denied"; }
@@ -480,7 +498,10 @@ class AppState {
       this.diffEpoch++;
       if (this.lastResult && !this.run) {
         const r = await api.reevaluate(opts);
-        if (seq === this.diffSeq && r) this.lastResult = r;
+        if (seq === this.diffSeq && r && !this.run) {
+          this.lastResult = r;
+          this.applyResult(r, false);
+        }
       }
     } catch (e) { this.fail("Diff", e); }
   }
@@ -527,7 +548,26 @@ class AppState {
     this.selectedStep = null;
   }
 
+  /** Ask before discarding unsaved edits; true when it is fine to replace them. */
+  private async discardOk(): Promise<boolean> {
+    if (!this.dirty) return true;
+    const name = this.wfName.trim() || "this workflow";
+    try {
+      return await ask(`Discard unsaved changes to '${name}'?`, {
+        title: "Unsaved Changes", kind: "warning", okLabel: "Discard", cancelLabel: "Keep Editing",
+      });
+    } catch { return false; }
+  }
+
+  /** User-initiated switch of the selected workflow; false when the user kept their edits. */
+  async switchKey(key: string | null): Promise<boolean> {
+    if (!(await this.discardOk())) return false;
+    this.loadKey(key);
+    return true;
+  }
+
   loadKey(key: string | null): void {
+    this.dirty = false;
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
@@ -561,7 +601,9 @@ class AppState {
     }
   }
 
-  newWorkflow(): void {
+  async newWorkflow(): Promise<void> {
+    if (!(await this.discardOk())) return;
+    this.dirty = false;
     this.editingId = null;
     this.selectedKey = null;
     this.wfName = "New Custom Workflow";
@@ -701,10 +743,7 @@ class AppState {
       if (isCommand(step)) step.has_baseline = false; else delete step.has_baseline;
       return step;
     } catch (e) {
-      await this.alert(
-        `${errText(e)}\n\nOptions such as @until, @timeout or @expect belong under a command: use Script Editor… to add them.`,
-        "Invalid Step",
-      );
+      await this.alert(errText(e), "Invalid Step");
       return null;
     }
   }
@@ -713,6 +752,7 @@ class AppState {
     const step = await this.parseEntry(line, wait, note);
     if (!step) return false;
     this.setSteps([...this.editSteps, step]);
+    this.dirty = true;
     this.selectedStep = this.editSteps.length - 1;
     return true;
   }
@@ -736,12 +776,14 @@ class AppState {
     const next = [...this.editSteps];
     next[idx] = updated;
     this.setSteps(next);
+    this.dirty = true;
   }
 
   removeStep(): void {
     const idx = this.selectedStep;
     if (idx === null || idx >= this.editSteps.length) return;
     this.setSteps(this.editSteps.filter((_, i) => i !== idx));
+    this.dirty = true;
     this.lastResult = null;
     this.selectedStep = null;
   }
@@ -754,6 +796,7 @@ class AppState {
     const next = [...this.editSteps];
     [next[idx], next[t]] = [next[t], next[idx]];
     this.setSteps(next);
+    this.dirty = true;
     this.lastResult = null;
     this.selectedStep = t;
   }
@@ -784,6 +827,7 @@ class AppState {
     try {
       const carried = await api.carryOver(this.editSteps, steps);
       this.setSteps(carried);
+      this.dirty = true;
       this.scriptText = text;
       this.clearResult();
       this.setStatus("Script applied — click Save to keep it", "ok");

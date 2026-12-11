@@ -230,6 +230,8 @@ pub struct Session {
     last_trace: Vec<String>,
     status: StatusInfo,
     pending: Vec<SessionEvent>,
+    /// The current link loss (or user disconnect) was already handled; later reports of it are no-ops.
+    link_down: bool,
 }
 
 impl Session {
@@ -259,6 +261,7 @@ impl Session {
             last_trace: Vec::new(),
             status: StatusInfo { text: "Disconnected".into(), tone: StatusTone::Idle },
             pending: Vec::new(),
+            link_down: true,
         }
     }
 
@@ -363,7 +366,10 @@ impl Session {
         if self.capture.is_some() {
             self.stop_capture();
         }
+        // Drop stale reports (e.g. the queued event of a failed write) from the previous link.
+        let _ = self.serial.drain_events();
         self.serial.connect(config)?;
+        self.link_down = false;
         self.pending.push(SessionEvent::Connection(self.connection_event()));
         self.idle_status();
         Ok(())
@@ -378,6 +384,7 @@ impl Session {
             self.stop_capture();
         }
         self.serial.disconnect();
+        self.link_down = true;
         self.pending.push(SessionEvent::Connection(ConnectionEvent { connected: false, config: None }));
         self.set_status("Disconnected", StatusTone::Idle);
     }
@@ -615,6 +622,10 @@ impl Session {
     }
 
     fn handle_disconnect(&mut self, message: &str, now: f64) {
+        if self.link_down {
+            return;
+        }
+        self.link_down = true;
         if self.runner.is_running() {
             self.abort_run(message, now);
         }

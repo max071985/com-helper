@@ -15,9 +15,10 @@
   const hasSel = $derived(app.selectedStep !== null);
   const selectValue = $derived(app.selectedKey ?? "");
 
-  function onSelect(e: Event) {
-    const v = (e.currentTarget as HTMLSelectElement).value;
-    app.loadKey(v === "" ? null : v);
+  async function onSelect(e: Event) {
+    const el = e.currentTarget as HTMLSelectElement;
+    const v = el.value;
+    if (!(await app.switchKey(v === "" ? null : v))) el.value = selectValue;
   }
 
   // ---- name prompt for "Save Recorded…"

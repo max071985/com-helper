@@ -16,6 +16,9 @@ fn main() {
         .setup(|app| {
             let state = state::AppState::new(std::env::var("COMBOARD_DEMO").is_ok_and(|v| v == "1"));
             app.manage(state);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(concat!("COM Board Diff v", env!("CARGO_PKG_VERSION")));
+            }
             let handle = app.handle().clone();
             thread::Builder::new().name("session-poll".into()).spawn(move || {
                 loop {

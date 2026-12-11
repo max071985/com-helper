@@ -291,6 +291,14 @@ fn write_failure_aborts_run_and_reports_error() {
     let err = r.session.send_command(Slot::Good, "version", r.now()).unwrap_err();
     assert!(err.starts_with("Write failed ("), "{err}");
     assert!(!r.session.snapshot().connected);
+    // The write failure also queued a serial event; it must not overwrite the status or repeat the event.
+    r.absorb();
+    let before = r.events.lock().unwrap().len();
+    r.session.poll(r.now());
+    r.absorb();
+    assert_eq!(r.events.lock().unwrap().len(), before, "disconnect handled twice");
+    let status = r.session.snapshot().status;
+    assert!(status.text.starts_with("Write failed ("), "{}", status.text);
 
     let mut r = rig();
     r.flags.fail_writes.store(true, Ordering::SeqCst);
