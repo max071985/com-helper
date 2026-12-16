@@ -493,8 +493,12 @@ struct Exec {
     started_at: f64,
     output: String,
     last_data_at: Option<f64>,
+    /// When the `@until` condition last became true (None while it does not hold).
     match_at: Option<f64>,
+    /// Output arrived since `@until` was last evaluated.
     dirty: bool,
+    /// An `@until` evaluation error was already written to the trace.
+    until_error_logged: bool,
 }
 
 fn preview(text: &str, limit: usize) -> String {
@@ -753,18 +757,35 @@ impl WorkflowRunner {
         }
 
         let has_until = self.prog().until.contains_key(&idx);
+        let mut until_error = None;
         {
             let program = self.program.as_ref().expect("program");
             let ex = self.exec.as_mut().expect("exec");
             if let Some(until) = program.until.get(&idx) {
-                if ex.match_at.is_none() && ex.dirty {
+                // Re-checked whenever output arrives, even after a match: later output can
+                // undo it (`not "ERROR"`, `value ... < n`, a `$` anchor), and the verdict
+                // must not depend on how the board's bytes were split into chunks.
+                if ex.dirty {
                     let normalized = normalize_output(&ex.output);
                     ex.dirty = false;
-                    if until.evaluate(&normalized, false, true) {
-                        ex.match_at = Some(t);
+                    match until.check(&normalized, false, true) {
+                        Ok(true) => {
+                            ex.match_at.get_or_insert(t);
+                        }
+                        Ok(false) => ex.match_at = None,
+                        Err(e) => {
+                            ex.match_at = None;
+                            if !ex.until_error_logged {
+                                ex.until_error_logged = true;
+                                until_error = Some(e);
+                            }
+                        }
                     }
                 }
             }
+        }
+        if let Some(e) = until_error {
+            self.log(t, &format!("  ⚠ step {} @until {}: {e} — counts as no match", idx + 1, step.until));
         }
         let ex = self.exec.as_ref().expect("exec");
         let match_at = ex.match_at;
@@ -817,6 +838,24 @@ impl WorkflowRunner {
         let idx = ex.step_index;
         let step = self.wf().steps[idx].clone();
         let output = ex.output;
+        let normalized = normalize_output(&output);
+        // The @until verdict rests on the complete output, not on whichever partial
+        // buffer a tick last saw; a match needs output to have arrived (`not "X"` must not
+        // match the empty buffer).
+        let until_check = self.prog().until.get(&idx).map(|c| c.check(&normalized, false, true));
+        let until_matched = ex.match_at.is_some() && matches!(until_check, Some(Ok(true)));
+        debug_assert!(timed_out || until_check.is_none() || until_matched, "step {idx} completed without its @until match");
+        let mut timed_out = timed_out;
+        let mut how = how.to_string();
+        if timed_out && until_matched && step.idle_ms == 0 {
+            // Matched, but the deadline fell inside the settle time: not a timeout.
+            timed_out = false;
+            how = format!(
+                "matched {} after {} ms (settle cut short by timeout)",
+                step.until,
+                pytext::round_half_even((t - ex.started_at) * 1000.0)
+            );
+        }
         self.outputs[idx] = Some(output.clone());
         self.durations[idx] = py_round_ms(t - ex.started_at).max(0);
         self.executed[idx] = true;
@@ -827,11 +866,13 @@ impl WorkflowRunner {
         let mut errors: Vec<String> = Vec::new();
         let mut stop_run = false;
         if timed_out {
-            let waiting_for = if !step.until.is_empty() && ex.match_at.is_none() {
-                format!("waiting for {}", step.until)
-            } else {
-                let quiet = if step.idle_ms != 0 { step.idle_ms } else { UNTIL_SETTLE_MS };
-                format!("waiting for the output to go quiet for {quiet} ms")
+            let waiting_for = match &until_check {
+                Some(Err(e)) => format!("waiting for {} ({e})", step.until),
+                Some(_) if !until_matched => format!("waiting for {}", step.until),
+                _ => {
+                    let quiet = if step.idle_ms != 0 { step.idle_ms } else { UNTIL_SETTLE_MS };
+                    format!("waiting for the output to go quiet for {quiet} ms")
+                }
             };
             let msg = format!("Timed out after {} ms {waiting_for}", step.effective_timeout_ms());
             if step.on_timeout == "continue" {
@@ -852,14 +893,19 @@ impl WorkflowRunner {
             self.log(t, &format!("    output: {}", pytext::repr(&pv)));
         }
 
-        let normalized = normalize_output(&output);
         let expects = self.prog().expects.get(&idx).cloned().unwrap_or_default();
         for cond in &expects {
-            if cond.evaluate(&normalized, timed_out, true) {
-                self.log(t, &format!("    ✓ @expect {}", cond.source));
-            } else {
-                errors.push(format!("@expect {} failed", cond.source));
-                self.log(t, &format!("    ✗ @expect {} — not satisfied", cond.source));
+            match cond.check(&normalized, timed_out, true) {
+                Ok(true) => self.log(t, &format!("    ✓ @expect {}", cond.source)),
+                Ok(false) => {
+                    errors.push(format!("@expect {} failed", cond.source));
+                    self.log(t, &format!("    ✗ @expect {} — not satisfied", cond.source));
+                }
+                // Fails closed: a check that could not be evaluated never passes.
+                Err(e) => {
+                    errors.push(format!("@expect {} failed: {e}", cond.source));
+                    self.log(t, &format!("    ✗ @expect {} — {e}", cond.source));
+                }
             }
         }
         self.errors[idx] = if errors.is_empty() { None } else { Some(errors.join("; ")) };
@@ -872,9 +918,15 @@ impl WorkflowRunner {
         self.advance(t)
     }
 
-    fn branch_log(&mut self, t: f64, kw: &str, source: &str, ok: bool) {
-        let verdict = if ok { "TRUE, running this branch" } else { "false" };
+    /// Log a branch decision; a condition that could not be evaluated is false.
+    fn branch_log(&mut self, t: f64, kw: &str, source: &str, result: &Result<bool, String>) -> bool {
+        let verdict = match result {
+            Ok(true) => "TRUE, running this branch".to_string(),
+            Ok(false) => "false".to_string(),
+            Err(e) => format!("false ({e})"),
+        };
         self.log(t, &format!("@{kw} {source} → {verdict}"));
+        matches!(result, Ok(true))
     }
 
     /// Jump into an if-chain at branch `b` after the previous condition was false.
@@ -884,9 +936,9 @@ impl WorkflowRunner {
             self.executed[b] = true;
             if kind == "elif" {
                 let cond = &self.prog().conditions[&b];
-                let ok = cond.evaluate(&self.last_output, self.last_timed_out, false);
+                let result = cond.check(&self.last_output, self.last_timed_out, false);
                 let source = cond.source.clone();
-                self.branch_log(t, "elif", &source, ok);
+                let ok = self.branch_log(t, "elif", &source, &result);
                 if ok {
                     self.pc = b + 1;
                     return;
@@ -919,7 +971,15 @@ impl WorkflowRunner {
             if kind == COMMAND_KIND {
                 let step = step.clone();
                 self.phase = Phase::Command;
-                self.exec = Some(Exec { step_index: idx, started_at: t, output: String::new(), last_data_at: None, match_at: None, dirty: true });
+                self.exec = Some(Exec {
+                    step_index: idx,
+                    started_at: t,
+                    output: String::new(),
+                    last_data_at: None,
+                    match_at: None,
+                    dirty: false,
+                    until_error_logged: false,
+                });
                 self.command_count += 1;
                 self.log(t, &format!("▶ step {}: send `{}` ({})", idx + 1, step_display_text(&step), describe_wait_long(&step)));
                 let line_ending = self.line_ending_for(&step);
@@ -939,9 +999,9 @@ impl WorkflowRunner {
             match kind.as_str() {
                 "if" => {
                     let cond = &self.prog().conditions[&idx];
-                    let ok = cond.evaluate(&self.last_output, self.last_timed_out, false);
+                    let result = cond.check(&self.last_output, self.last_timed_out, false);
                     let source = cond.source.clone();
-                    self.branch_log(t, "if", &source, ok);
+                    let ok = self.branch_log(t, "if", &source, &result);
                     if ok {
                         self.pc = idx + 1;
                     } else {

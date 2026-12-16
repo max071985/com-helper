@@ -139,9 +139,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backtracking_is_bounded() {
+    fn plain_patterns_use_the_linear_engine() {
+        // No fancy features: delegated to the `regex` crate, which never backtracks.
         let re = compile("(a+)+b").unwrap();
         let evil = format!("{}c", "a".repeat(30));
-        assert!(re.find(&evil).ok().flatten().is_none());
+        assert!(matches!(re.find(&evil), Ok(None)));
+    }
+
+    #[test]
+    fn backtracking_is_bounded() {
+        // Back-references and look-around run in the backtracking VM: catastrophic ones stop
+        // with an error instead of hanging...
+        let re = compile(r"(\w+)+(?=\1)b").unwrap();
+        let evil = format!("{}c", "a".repeat(30));
+        assert!(re.find(&evil).is_err());
+        // ...and so does a long scan, since the budget covers the whole search. Callers
+        // must treat the error as "could not evaluate", never as "no match".
+        let re = compile(r"(?<=FAULT )\d").unwrap();
+        let big = format!("{}FAULT 7", "line ok\n".repeat(50_000));
+        assert!(re.find(&big).is_err());
+        assert!(matches!(re.find("line ok\nFAULT 7"), Ok(Some(_))));
     }
 }

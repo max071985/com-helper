@@ -17,7 +17,7 @@ The human guide is `docs/scripting-guide.html` (visual, not for agents). This fi
 | directive | meaning |
 |---|---|
 | `@wait <dur>` | fixed wait (default 500ms). Before the first command it sets the default (legacy) |
-| `@until <cond>` | end when cond matches the accumulated output, then +150ms quiet (capped 2s after match). cond cannot use `timeout`/`empty` |
+| `@until <cond>` | end when cond matches the accumulated output, then +150ms quiet (capped 2s after match). Re-checked on every new chunk and on the final output (a match later output undoes is dropped); evaluated only once output has arrived. A match still holding at the timeout ends the step as matched, not timed out (unless `@idle` is set). cond cannot use `timeout`/`empty` |
 | `@idle <dur>` | end after no bytes for dur (measured from last byte, else from send) |
 | `@timeout <dur>` | cap for until/idle (default 10s). Error on a fixed-wait command |
 | `@on_timeout fail\|continue\|stop` | default fail (step FAIL, run continues). continue = not a failure, `@if timeout` sees it. stop = FAIL and end run. `abort`=stop |
@@ -33,6 +33,7 @@ The human guide is `docs/scripting-guide.html` (visual, not for agents). This fi
 
 ## Conditions (`conditions.rs`)
 `cond := term ((and|or) term)*` (no mixing and/or) · `term := not* atom` · atom: `"txt"` | `'txt'` | `contains X` | `regex "re"` (alias `matches`; re.MULTILINE; `(?i)` for case-insensitive) | `value "re" OP num` (OP `< <= > >= == != =`, may be glued e.g. `>3.3`; uses the last match; group 1 if any, else the whole match; first number inside) | `timeout` | `empty` (whitespace only) | bareword = contains. Contains is case-sensitive. Inside quotes only `\"`/`\'` is an escape; other backslashes are literal.
+- Regex errors fail closed: a pattern with look-around/back-references can hit the backtracking limit on large output (~150 KB+). That term is then false even under `not` (`value` never falls back to an earlier match); `Condition::check` returns `Err` unless other terms decide the result. `@expect` FAILs with `regex "…" is too complex for N KB of output`; `@until`/`@if` log it in the trace.
 
 ## Results
 Pass = not aborted, no counted step failed, no `@fail` reached. Command step: error (timeout/expect) → FAIL; else if compare and has baseline → diff (diff filters apply); else PASS ("checks only"). `has_baseline` per step: True after Run on Good executed it, False for new/edited/unexecuted-on-Good, None = legacy (inherit workflow). Run on Good keeps the old baseline for steps it skipped.
@@ -72,7 +73,7 @@ version
 - Mixed and/or (nest `@if`).
 
 ## Code map
-- `crates/comboard-core/src/conditions.rs`: tokenizer, `parse_condition`, `Condition::evaluate/explain/describe`, `normalize_output`.
+- `crates/comboard-core/src/conditions.rs`: tokenizer, `parse_condition`, `Condition::check/evaluate/explain/describe` (`check` = tri-state), `normalize_output`.
 - `crates/comboard-core/src/workflow/`:
   - `model.rs`: `WorkflowStep` (kind, arg, until, idle_ms, timeout_ms, on_timeout, expects, compare, has_baseline; JSON omits defaults), `Workflow`, constants `DEFAULT_*`, `UNTIL_SETTLE_*`, `MAX_*`, schema version 2;
   - `script.rs`: `parse_script_text` (line errors as `ScriptError` with line), `format_script_text` (must round-trip), `compile_program` (jump tables; `ScriptError` step index), `carry_over_baselines`;
