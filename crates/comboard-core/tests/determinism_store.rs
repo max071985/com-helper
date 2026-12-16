@@ -207,6 +207,10 @@ fn commands_and_messages_with_line_breaks_backslashes_and_quotes_round_trip() {
         ]
         .map(String::from),
     );
+    // The same texts again, forced into a quoted `@send` / quoted message.
+    let forced: Vec<String> = texts.iter().flat_map(|t| [format!("  {t}"), format!("@{t}"), format!("\"{t}\"")]).collect();
+    texts.extend(forced);
+    texts.extend(["\\u{41}", "a\\\"b", "\\\n", "end\\"].map(|t| format!("  {t}")));
     for text in &texts {
         assert_round_trips(&[WorkflowStep::command(text.as_str())], &format!("command {text:?}"));
         assert_round_trips(&[WorkflowStep::control("log", text.as_str())], &format!("@log {text:?}"));
@@ -258,7 +262,7 @@ fn conditions_with_line_breaks_are_rejected_and_never_spill_onto_new_lines() {
 }
 
 #[test]
-fn quoted_text_without_known_escapes_reads_as_before() {
+fn quoted_text_only_decodes_quote_and_unicode_escapes() {
     for (script, want) in [
         ("@send \"\\x\"", "\\x"),
         ("@send \"C:\\dir\\file\"", "C:\\dir\\file"),
@@ -266,6 +270,10 @@ fn quoted_text_without_known_escapes_reads_as_before() {
         ("@send 'it\\'s'", "it's"),
         ("@send \"\\u{zz}\"", "\\u{zz}"),
         ("@send \"\\u{110000}\"", "\\u{110000}"),
+        ("@send \"printf 'a\\nb'\"", "printf 'a\\nb'"),
+        ("@send \"a\\\\b\"", "a\\\\b"),
+        ("@send \"tab\\t \\r\"", "tab\\t \\r"),
+        ("@send \"\\u{41}\\u{2028}\"", "A\u{2028}"),
     ] {
         assert_eq!(parse_script(script).unwrap()[0].command, want, "{script}");
     }

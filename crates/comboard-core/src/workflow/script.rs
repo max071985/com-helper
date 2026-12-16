@@ -36,17 +36,16 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
-/// A double-quoted string that `unquote_text` reads back exactly. Besides `\"`, it
-/// escapes backslashes and line breaks (`\n`, `\r`, `\u{..}` for the other
-/// `splitlines` breaks), so the text always stays on one script line.
+/// A double-quoted string that `unquote_text` reads back exactly. Besides `\"`, every
+/// line break is written as `\u{hex}` so the text stays on one script line, and so is a
+/// backslash that would otherwise start `\u{`. Other backslashes stay as they are.
 fn quote_text(text: &str) -> String {
     let mut out = String::from('"');
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
+            '\\' if chars.peek() == Some(&'u') && chars.clone().nth(1) == Some('{') => out.push_str("\\u{5c}"),
             c if pytext::is_line_break(c) => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
@@ -56,8 +55,8 @@ fn quote_text(text: &str) -> String {
 }
 
 /// The body of a quoted string with its escapes decoded, or None if it contains an
-/// unescaped quote. Escapes: `\<quote>`, `\\`, `\n`, `\r` and `\u{hex}`; any other
-/// backslash is literal.
+/// unescaped quote. The escapes are `\<quote>` and `\u{hex}` (1-6 hex digits naming a
+/// character); every other backslash is literal.
 fn decode_quoted(inner: &[char], q: char) -> Option<String> {
     let mut out = String::with_capacity(inner.len());
     let mut i = 0;
@@ -67,35 +66,22 @@ fn decode_quoted(inner: &[char], q: char) -> Option<String> {
             return None;
         }
         if c == '\\' {
-            match inner.get(i + 1) {
-                Some(&n) if n == q || n == '\\' => {
-                    out.push(n);
-                    i += 2;
+            if inner.get(i + 1) == Some(&q) {
+                out.push(q);
+                i += 2;
+                continue;
+            }
+            if inner.get(i + 1) == Some(&'u') && inner.get(i + 2) == Some(&'{') {
+                let digits: String = inner[i + 3..].iter().take_while(|d| d.is_ascii_hexdigit()).take(6).collect();
+                let close = i + 3 + digits.len();
+                let decoded = (!digits.is_empty() && inner.get(close) == Some(&'}'))
+                    .then(|| u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32))
+                    .flatten();
+                if let Some(d) = decoded {
+                    out.push(d);
+                    i = close + 1;
                     continue;
                 }
-                Some('n') => {
-                    out.push('\n');
-                    i += 2;
-                    continue;
-                }
-                Some('r') => {
-                    out.push('\r');
-                    i += 2;
-                    continue;
-                }
-                Some('u') if inner.get(i + 2) == Some(&'{') => {
-                    let digits: String = inner[i + 3..].iter().take_while(|d| d.is_ascii_hexdigit()).take(6).collect();
-                    let close = i + 3 + digits.len();
-                    let decoded = (!digits.is_empty() && inner.get(close) == Some(&'}'))
-                        .then(|| u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32))
-                        .flatten();
-                    if let Some(d) = decoded {
-                        out.push(d);
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                _ => {}
             }
         }
         out.push(c);
