@@ -51,7 +51,8 @@
   {#if app.dirty && !app.panelOpen}<span class="chip unsaved" title="This workflow has unsaved changes — Save in the editor or press Ctrl+S">● Unsaved</span>{/if}
   <button class:on={app.panelOpen} aria-pressed={app.panelOpen} onclick={toggleEdit} disabled={!canEdit}
     title={!canEdit ? "Select a workflow or click + New" : app.panelOpen ? "Hide the workflow editor" : "Show the workflow editor"}>✎ Edit</button>
-  <button onclick={() => app.newWorkflow()}>+ New</button>
+  <button onclick={() => app.newWorkflow()} disabled={app.busy}
+    title={app.busy ? "A run is in progress" : "Start a new workflow"}>+ New</button>
   <button onclick={() => app.importWorkflow()} disabled={!app.inTauri || app.busy}
     title={app.busy ? "A run is in progress" : "Import a workflow from a .json file"}>Import…</button>
   <button onclick={openPrompt} disabled={!app.recorded || app.recorded.count === 0 || app.busy}
@@ -62,7 +63,7 @@
     title={runReason || "Run the workflow on the known-good board to capture a baseline"}>▶ Run on Good</button>
   <button class="primary" onclick={() => app.runSelected("test")} disabled={!app.canRun}
     title={runReason || "Run the workflow on the device under test and compare against the baseline"}>▶ Run Test (DUT)</button>
-  <button class="rec" onclick={() => app.stopRun()} disabled={!app.busy} title="Stop the running workflow">■ Stop</button>
+  <button class="rec" onclick={() => app.stopRun()} disabled={app.run === null} title="Stop the running workflow">■ Stop</button>
 
   <span class="sep"></span>
   <button onclick={() => app.showTrace()} disabled={app.lastTrace.length === 0}>Run Trace…</button>

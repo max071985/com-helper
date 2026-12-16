@@ -23,6 +23,8 @@
   const strip = $derived(app.diffOptions.strip_ansi);
   const enabled = $derived(app.cliEnabled(slot));
 
+  /** The pane a run writes to (a test run puts the static expected log in Known-Good). */
+  const runSlot = $derived(app.run === null ? null : app.run.mode === "baseline" ? "good" : "test");
   let vp: VirtualPane | undefined = $state();
   export function setScrollTop(top: number) { vp?.setScrollTop(top); }
 
@@ -30,8 +32,14 @@
   $effect(() => {
     void buf.epoch;
     untrack(() => {
-      if (app.capture !== null || app.run !== null) vp?.scrollToEnd(); else vp?.scrollToTop();
+      if (app.capture !== null || runSlot === slot) vp?.scrollToEnd(); else vp?.scrollToTop();
     });
+  });
+  // A run, or a recording into this pane, starts: follow the end. The log may be replaced before
+  // the Run / Capture event arrives (then the effect above scrolled to the top and unpinned).
+  const live = $derived(runSlot === slot || app.capture === slot);
+  $effect(() => {
+    if (live) untrack(() => vp?.scrollToEnd());
   });
   // A fresh diff: terminal sessions keep following the end; everything else starts at the top.
   $effect(() => {

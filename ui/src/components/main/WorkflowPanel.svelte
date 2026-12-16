@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, tick } from "svelte";
+  import { LINE_ENDINGS } from "../../lib/api";
   import { app, isCommand, RECORDED_KEY } from "../../lib/state.svelte";
   import StepInspector from "./StepInspector.svelte";
 
@@ -149,8 +150,14 @@
     </div>
     <div class="meta">
       <label for="wfn" class="muted">Name</label>
-      <input id="wfn" type="text" bind:value={app.wfName} bind:this={nameEl} oninput={() => (app.dirty = true)} class="name" />
-      <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description" />
+      <input id="wfn" type="text" bind:value={app.wfName} bind:this={nameEl} oninput={() => (app.dirty = true)} class="name"
+        disabled={disabledEdit} />
+      <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description"
+        disabled={disabledEdit} />
+      <select value={app.wfLineEnding} onchange={(e) => app.setWorkflowLineEnding(e.currentTarget.value)} disabled={disabledEdit}
+        aria-label="Line ending" title="Line ending sent after each command of this workflow">
+        {#each LINE_ENDINGS as l (l.value)}<option value={l.value}>{l.label}</option>{/each}
+      </select>
       <button class:primary={app.dirty} onclick={() => app.saveCurrent()} disabled={!app.inTauri || app.busy}>Save</button>
       <button onclick={() => app.openScriptEditor()} disabled={!app.inTauri}>Script Editor…</button>
       <button onclick={() => app.exportWorkflow()} disabled={!app.hasSteps}>Export…</button>

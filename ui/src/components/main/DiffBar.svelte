@@ -2,6 +2,9 @@
   import { app, sanitizeContextLines } from "../../lib/state.svelte";
   const stats = $derived(app.hasBothForStats ? app.diff!.stats : null);
   const tone = $derived({ neutral: "", warn: "badge-warn", fail: "badge-fail", ok: "badge-pass", info: "badge-info" }[app.verdict.tone]);
+  // Diffing holds the session while the run is timing board output; the run refreshes it at the end.
+  const busy = $derived(app.busy);
+  const lockedWhy = "Diff options and export are locked while a workflow runs; the diff refreshes when it finishes";
   const changed = () => {
     app.diffOptions.context_lines = sanitizeContextLines(app.diffOptions.context_lines);
     void app.refreshDiff();
@@ -21,18 +24,19 @@
     <button class="icon" onclick={() => app.jumpHunk(1)} disabled={!app.hunkCount || !app.showAligned} title="Next difference" aria-label="Next hunk">›</button>
   </div>
 
-  <div class="opts">
-    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_timestamps} onchange={changed} /> Ignore timestamps</label>
-    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_whitespace} onchange={changed} /> Ignore whitespace</label>
-    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_case} onchange={changed} /> Ignore case</label>
-    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_blank_lines} onchange={changed} /> Ignore blank lines</label>
-    <label><input type="checkbox" bind:checked={app.diffOptions.strip_ansi} onchange={changed} /> Strip ANSI</label>
-    <label><input type="checkbox" bind:checked={app.diffOptions.diffs_only} onchange={changed} /> Differences only</label>
+  <div class="opts" class:off={busy} title={busy ? lockedWhy : undefined}>
+    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_timestamps} onchange={changed} disabled={busy} /> Ignore timestamps</label>
+    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_whitespace} onchange={changed} disabled={busy} /> Ignore whitespace</label>
+    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_case} onchange={changed} disabled={busy} /> Ignore case</label>
+    <label><input type="checkbox" bind:checked={app.diffOptions.ignore_blank_lines} onchange={changed} disabled={busy} /> Ignore blank lines</label>
+    <label><input type="checkbox" bind:checked={app.diffOptions.strip_ansi} onchange={changed} disabled={busy} /> Strip ANSI</label>
+    <label><input type="checkbox" bind:checked={app.diffOptions.diffs_only} onchange={changed} disabled={busy} /> Differences only</label>
     <label class="ctx" class:off={!app.diffOptions.diffs_only}>context
       <input type="number" min="0" max="50" bind:value={app.diffOptions.context_lines} onchange={changed}
-        disabled={!app.diffOptions.diffs_only} aria-label="Context lines" /></label>
+        disabled={!app.diffOptions.diffs_only || busy} aria-label="Context lines" /></label>
   </div>
-  <button onclick={() => app.exportDiff()} disabled={!app.inTauri}>Export Diff…</button>
+  <span title={busy ? lockedWhy : undefined}>
+    <button onclick={() => app.exportDiff()} disabled={!app.inTauri || busy}>Export Diff…</button></span>
 </div>
 
 <style>
@@ -48,6 +52,6 @@
   .hunk { min-width: 76px; text-align: center; font-size: var(--fs-sm); }
   .opts { display: flex; gap: 12px; flex-wrap: wrap; margin-left: auto; align-items: center; }
   .opts label { display: inline-flex; align-items: center; gap: 4px; }
-  .ctx.off { opacity: 0.5; }
+  .ctx.off, .opts.off { opacity: 0.5; }
   .ctx input { width: 52px; padding: 1px 4px; }
 </style>

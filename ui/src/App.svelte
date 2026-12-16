@@ -50,6 +50,8 @@
   function onKey(e: KeyboardEvent) {
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
       e.preventDefault();
+      // Same as the disabled Save button: a baseline run would overwrite a save made meanwhile.
+      if (app.busy) return;
       if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void app.saveCurrent();
     } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
@@ -79,7 +81,7 @@
 
 <UpdatesDialog open={app.updatesOpen} initial={app.updateResult}
   onChecked={(r) => (app.updateResult = r)} onClose={() => (app.updatesOpen = false)} />
-<TraceDialog open={app.traceOpen} title={`Run Trace — ${app.lastResult?.workflow_name ?? (app.wfName || "workflow")}`}
+<TraceDialog open={app.traceOpen} title={`Run Trace — ${app.lastTraceName || "workflow"}`}
   lines={app.lastTrace} onClose={() => (app.traceOpen = false)} />
 {#if app.editorWorkflow}
   <ScriptEditor open={app.editorOpen} workflow={app.editorWorkflow} script={app.editorScript} sample={app.editorSample} defaultWait={500}

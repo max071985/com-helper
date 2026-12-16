@@ -7,7 +7,7 @@
     type UpdateCheckResult, type UpdateSettings, type ReleaseInfo, type ProgressEvent,
   } from "../../lib/api";
   import { formatBytes, errText } from "../../lib/format";
-  import { selectPreferredAsset, markdownBlocks } from "../../lib/updates";
+  import { selectPreferredAsset, markdownBlocks, DEFAULT_REPO_SLUG, isDefaultSlug, isDowngrade } from "../../lib/updates";
 
   interface Props {
     open: boolean;
@@ -156,9 +156,27 @@
 
   async function install() {
     if (!asset || !release || busy) return;
+    // The releases (and so the download) come from the repository of the last check, which may
+    // differ from the Repository field if it was edited since.
+    const repo = result?.repo_slug || slug;
+    const warnings: string[] = [];
+    if (!isDefaultSlug(repo)) {
+      warnings.push(
+        `WARNING: this release comes from '${repo}', not the official repository '${DEFAULT_REPO_SLUG}'. ` +
+          "Only continue if you trust whoever publishes releases there: the downloaded program runs with your permissions.",
+      );
+    }
+    const current = result?.current_version || appVersion;
+    if (downgrade(release)) {
+      warnings.push(
+        `WARNING: this is a DOWNGRADE. ${release.tag_name} is older than the installed v${norm(current)}, ` +
+          "so fixes made since then (including security fixes) will be removed.",
+      );
+    }
     const ok = await ask(
-      `Download ${release.tag_name} (${asset.name}, ${formatBytes(asset.size)}), replace the installed ` +
-        "program and restart it?\n\nThe application will close while it updates.",
+      (warnings.length ? warnings.join("\n\n") + "\n\n" : "") +
+        `Download ${release.tag_name} (${asset.name}, ${formatBytes(asset.size)}) from github.com/${repo}, ` +
+        "replace the installed program and restart it?\n\nThe application will close while it updates.",
       { title: "Install & Restart", kind: "warning", okLabel: "Install & Restart", cancelLabel: "Cancel" },
     ).catch(() => false);
     if (!ok) return;
@@ -209,6 +227,11 @@
   }
 
   const dateOf = (r: ReleaseInfo) => (r.published_at ? r.published_at.slice(0, 10) : "");
+  /** Older than the running version (rollback stays possible, but is flagged). */
+  const downgrade = (r: ReleaseInfo) => {
+    const current = result?.current_version || appVersion;
+    return !!current && isDowngrade(r.version || r.tag_name, current);
+  };
 </script>
 
 <Modal {open} title="Updates & Releases" width="860px" height="640px" onClose={close}>
@@ -241,6 +264,7 @@
               <span class="chip badge-pass">Installed</span>
             {/if}
             {#if r.prerelease}<span class="chip badge-warn">Pre-release</span>{/if}
+            {#if downgrade(r)}<span class="chip badge-warn" title="Older than the installed version">Downgrade</span>{/if}
           </span>
           <span class="row2 muted">{r.name}{r.name && dateOf(r) ? " · " : ""}{dateOf(r)}</span>
         </button>
@@ -293,6 +317,10 @@
         onchange={saveSettings}
       />
     </label>
+    {#if slug && !isDefaultSlug(slug)}
+      <span class="chip badge-warn" title="Updates are installed from this repository. The official one is {DEFAULT_REPO_SLUG}.">
+        Not the official repository</span>
+    {/if}
     <label><input type="checkbox" bind:checked={settings.include_prereleases} onchange={saveSettings} /> Include pre-releases</label>
     <label><input type="checkbox" bind:checked={settings.check_on_startup} onchange={saveSettings} /> Check on startup</label>
   </div>
