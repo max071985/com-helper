@@ -65,8 +65,15 @@ impl AppState {
     }
 
     /// Run `f` on the session, then forward the events it produced to the UI.
+    ///
+    /// Never call this (or `poll_and_emit`) on the main thread. An emit made on the main thread is
+    /// evaluated in the webview at once, while emits from other threads wait in the event loop's queue,
+    /// so a main-thread emit could overtake older queued events (e.g. a stale "running" state landing
+    /// after "run complete"). Emitting only from other threads, under the session lock, makes delivery
+    /// order equal generation order. (This relies on tauri's `tracing` feature being off: with it, an
+    /// emit from another thread waits for the main thread, which could deadlock under the lock.)
     pub fn with_session<T>(&self, app: &AppHandle, f: impl FnOnce(&mut Session, f64) -> T) -> T {
-        // The guard stays alive across the emit so emission order equals generation order.
+        // The guard stays alive across the emit so events are queued in generation order.
         let mut s = self.session();
         let out = f(&mut s, self.now());
         emit_all(app, s.take_events());

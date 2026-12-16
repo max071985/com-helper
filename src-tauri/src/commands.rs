@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 use comboard_core::conditions;
 use comboard_core::demo::demo_port_info;
-use comboard_core::diff::DiffOptions;
+use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
 use comboard_core::dto::{DiffView, DryRunState, ScriptErrorInfo, StepsDescription, TestResultView};
 use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
 use comboard_core::session::{SessionSnapshot, Slot};
 use comboard_core::updater::{
-    APP_VERSION, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport, check_for_updates,
-    can_write_directory, download_release_asset, extract_exe_from_zip, launch_windows_self_update, safe_staging_subdir, validate_https_url,
-    validate_release_download_url, validate_repo_slug,
+    APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport,
+    can_write_directory, check_for_updates, check_installable_asset_name, download_release_asset, extract_exe_from_zip,
+    launch_windows_self_update, safe_staging_subdir, validate_https_url, validate_release_download_url, validate_repo_slug,
 };
 use comboard_core::workflow::store::WorkflowStore;
 use comboard_core::workflow::{
@@ -25,7 +25,7 @@ use comboard_core::workflow::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 type Res<T> = Result<T, String>;
@@ -88,10 +88,25 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
 use crate::state::AppState;
 
 // ---------------------------------------------------------------- session
+// Every command that takes the session lock runs on a blocking thread (`on_state`), never on the
+// main thread. That keeps the window responsive while a serial write stalls or a diff runs, and it
+// makes every session event go through the event loop's FIFO queue, so the UI receives events in the
+// order they were generated (see `AppState::with_session`).
+
+/// Run `f` with the app state on a blocking thread.
+async fn on_state<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&AppHandle, &AppState) -> Res<T> + Send + 'static) -> Res<T> {
+    blocking(move || f(&app, &app.state::<AppState>())).await
+}
+
+/// Both logs, copied under the session lock so a diff never holds it.
+fn logs_copy(state: &AppState) -> (String, String) {
+    let logs = state.session().snapshot().logs;
+    (logs.good, logs.test)
+}
 
 #[tauri::command]
-fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
-    state.session().snapshot()
+async fn get_snapshot(app: AppHandle) -> Res<SessionSnapshot> {
+    on_state(app, |_, state| Ok(state.session().snapshot())).await
 }
 
 #[tauri::command]
@@ -104,73 +119,98 @@ fn list_ports(state: State<'_, AppState>) -> Vec<PortInfo> {
 }
 
 #[tauri::command]
-fn connect(app: AppHandle, state: State<'_, AppState>, config: SerialConfig) -> Res<()> {
-    state.with_session(&app, |s, now| s.connect(&config, now))
+async fn connect(app: AppHandle, config: SerialConfig) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, now| s.connect(&config, now))).await
 }
 
 #[tauri::command]
-fn disconnect(app: AppHandle, state: State<'_, AppState>) {
-    state.with_session(&app, |s, now| s.disconnect(now));
+async fn disconnect(app: AppHandle) -> Res<()> {
+    on_state(app, |app, state| {
+        state.with_session(app, |s, now| s.disconnect(now));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn configure_session(state: State<'_, AppState>, line_ending: String, local_echo: bool) {
-    state.session().configure_session(&line_ending, local_echo);
+async fn configure_session(app: AppHandle, line_ending: String, local_echo: bool) -> Res<()> {
+    on_state(app, move |_, state| {
+        state.session().configure_session(&line_ending, local_echo);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn toggle_capture(app: AppHandle, state: State<'_, AppState>, slot: Slot) -> Res<()> {
-    state.with_session(&app, |s, _| s.toggle_capture(slot))
+async fn toggle_capture(app: AppHandle, slot: Slot) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, _| s.toggle_capture(slot))).await
 }
 
 #[tauri::command]
-fn send_command(app: AppHandle, state: State<'_, AppState>, slot: Slot, command: String) -> Res<()> {
-    state.with_session(&app, |s, now| s.send_command(slot, &command, now))
+async fn send_command(app: AppHandle, slot: Slot, command: String) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, now| s.send_command(slot, &command, now))).await
 }
 
 #[tauri::command]
-fn set_log(app: AppHandle, state: State<'_, AppState>, slot: Slot, text: String) -> Res<()> {
-    state.with_session(&app, |s, _| s.set_log(slot, &text))
+async fn set_log(app: AppHandle, slot: Slot, text: String) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, _| s.set_log(slot, &text))).await
 }
 
 #[tauri::command]
-fn diff(state: State<'_, AppState>, options: DiffOptions) -> DiffView {
-    state.session().diff(&options)
+async fn diff(app: AppHandle, options: DiffOptions) -> Res<DiffView> {
+    on_state(app, move |_, state| {
+        let (good, test) = logs_copy(state);
+        Ok(DiffView::from_result(&compute_side_by_side_diff(&good, &test, &options)))
+    })
+    .await
 }
 
 #[tauri::command]
-fn diff_report(state: State<'_, AppState>, options: DiffOptions) -> String {
-    state.session().diff_report(&options)
+async fn diff_report(app: AppHandle, options: DiffOptions) -> Res<String> {
+    on_state(app, move |_, state| {
+        let (good, test) = logs_copy(state);
+        Ok(format_unified_diff(&good, &test, &options, GOOD_LABEL, TEST_LABEL))
+    })
+    .await
 }
 
 #[tauri::command]
-fn run_workflow(app: AppHandle, state: State<'_, AppState>, workflow: Workflow, mode: RunMode, options: DiffOptions) -> Res<()> {
-    state.with_session(&app, |s, now| s.run_workflow(workflow, mode, options, now))
+async fn run_workflow(app: AppHandle, workflow: Workflow, mode: RunMode, options: DiffOptions) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, now| s.run_workflow(workflow, mode, options, now))).await
 }
 
 #[tauri::command]
-fn stop_run(app: AppHandle, state: State<'_, AppState>) {
-    state.with_session(&app, |s, now| s.stop_run(now));
+async fn stop_run(app: AppHandle) -> Res<()> {
+    on_state(app, |app, state| {
+        state.with_session(app, |s, now| s.stop_run(now));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn reevaluate(state: State<'_, AppState>, options: DiffOptions) -> Option<TestResultView> {
-    state.session().reevaluate(&options)
+async fn reevaluate(app: AppHandle, options: DiffOptions) -> Res<Option<TestResultView>> {
+    on_state(app, move |_, state| Ok(state.session().reevaluate(&options))).await
 }
 
 #[tauri::command]
-fn step_diff(state: State<'_, AppState>, step_index: usize, options: DiffOptions) -> Option<DiffView> {
-    state.session().step_diff(step_index, &options)
+async fn step_diff(app: AppHandle, step_index: usize, options: DiffOptions) -> Res<Option<DiffView>> {
+    on_state(app, move |_, state| {
+        // Copy the step's texts under the lock; diff them after releasing it.
+        let step = state.session().snapshot().last_result.and_then(|r| r.steps.into_iter().nth(step_index));
+        Ok(step.map(|st| DiffView::from_result(&compute_side_by_side_diff(&st.expected_output, &st.actual_output, &options))))
+    })
+    .await
 }
 
 #[tauri::command]
-fn report_text(state: State<'_, AppState>) -> Option<String> {
-    state.session().report_text()
+async fn report_text(app: AppHandle) -> Res<Option<String>> {
+    on_state(app, |_, state| Ok(state.session().report_text())).await
 }
 
 #[tauri::command]
-fn save_recorded(state: State<'_, AppState>, name: String) -> Res<Workflow> {
-    state.session().save_recorded(&name)
+async fn save_recorded(app: AppHandle, name: String) -> Res<Workflow> {
+    on_state(app, move |_, state| state.session().save_recorded(&name)).await
 }
 
 // ---------------------------------------------------------------- script helpers
@@ -250,28 +290,37 @@ fn dry_state(session: &DryRunSession) -> DryRunState {
 }
 
 #[tauri::command]
-fn dry_run_start(state: State<'_, AppState>, workflow: Workflow) -> Res<DryRunState> {
-    let mut dry = DryRunSession::new(workflow);
-    dry.start().map_err(|e| e.to_string())?;
-    let out = dry_state(&dry);
-    *state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dry);
-    Ok(out)
+async fn dry_run_start(app: AppHandle, workflow: Workflow) -> Res<DryRunState> {
+    on_state(app, move |_, state| {
+        let mut dry = DryRunSession::new(workflow);
+        dry.start().map_err(|e| e.to_string())?;
+        let out = dry_state(&dry);
+        *state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dry);
+        Ok(out)
+    })
+    .await
 }
 
 #[tauri::command]
-fn dry_run_reply(state: State<'_, AppState>, text: String) -> Res<DryRunState> {
-    let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dry = guard.as_mut().ok_or("No dry run in progress.")?;
-    dry.reply(&text);
-    Ok(dry_state(dry))
+async fn dry_run_reply(app: AppHandle, text: String) -> Res<DryRunState> {
+    on_state(app, move |_, state| {
+        let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dry = guard.as_mut().ok_or("No dry run in progress.")?;
+        dry.reply(&text);
+        Ok(dry_state(dry))
+    })
+    .await
 }
 
 #[tauri::command]
-fn dry_run_stop(state: State<'_, AppState>) -> Res<DryRunState> {
-    let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dry = guard.as_mut().ok_or("No dry run in progress.")?;
-    dry.stop();
-    Ok(dry_state(dry))
+async fn dry_run_stop(app: AppHandle) -> Res<DryRunState> {
+    on_state(app, |_, state| {
+        let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dry = guard.as_mut().ok_or("No dry run in progress.")?;
+        dry.stop();
+        Ok(dry_state(dry))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------- workflows & files
@@ -441,16 +490,51 @@ fn get_update_settings(state: State<'_, AppState>) -> UpdateSettings {
     state.settings.load()
 }
 
-#[tauri::command]
-fn save_update_settings(state: State<'_, AppState>, mut settings: UpdateSettings) -> Res<()> {
-    settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
-    {
-        let mut guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.as_ref().is_some_and(|c| !c.repo_slug.eq_ignore_ascii_case(&settings.repo_slug)) {
-            *guard = None;
-        }
+/// Ask the user in a native (not webview) dialog; `false` if they decline. Must run off the main thread.
+fn confirm_native(app: &AppHandle, title: &str, message: String, ok_label: &str) -> bool {
+    let mut dialog = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(ok_label.into(), "Cancel".into()));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
     }
-    state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
+    dialog.blocking_show()
+}
+
+fn is_default_repo(slug: &str) -> bool {
+    slug.eq_ignore_ascii_case(DEFAULT_REPO_SLUG)
+}
+
+/// Saves the update settings. Switching updates to another repository than the official one is
+/// confirmed in a native dialog, so script running in the webview cannot redirect updates on its own.
+#[tauri::command]
+async fn save_update_settings(app: AppHandle, mut settings: UpdateSettings) -> Res<()> {
+    settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let current = state.settings.load().repo_slug;
+        if !settings.repo_slug.eq_ignore_ascii_case(&current) && !is_default_repo(&settings.repo_slug) {
+            let message = format!(
+                "Check for updates in the repository {} instead of the official {DEFAULT_REPO_SLUG}?\n\n\
+                 Install & Restart runs whatever program that repository publishes. Only continue if you trust its owner.",
+                settings.repo_slug
+            );
+            if !confirm_native(&app, "Change Update Repository", message, "Use This Repository") {
+                return Err("Repository change cancelled.".into());
+            }
+        }
+        {
+            let mut guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|c| !c.repo_slug.eq_ignore_ascii_case(&settings.repo_slug)) {
+                *guard = None;
+            }
+        }
+        state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
@@ -470,7 +554,8 @@ async fn check_updates(state: State<'_, AppState>) -> Res<UpdateCheckResult> {
 
 /// The asset `tag_name`/`asset_name` of the last `check_updates` result, validated: a download URL inside the
 /// checked repository and a plain `.exe`/`.zip` file name. Nothing the webview sends is trusted beyond the identifiers.
-fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<ReleaseAsset> {
+/// Also returns the checked repository's slug.
+fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<(ReleaseAsset, String)> {
     const NEED_CHECK: &str = "Check for updates first.";
     let guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let check = guard.as_ref().ok_or(NEED_CHECK)?;
@@ -487,7 +572,7 @@ fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<Relea
     if !(lower.ends_with(".exe") || lower.ends_with(".zip")) {
         return Err("Only .exe and .zip release assets can be downloaded.".into());
     }
-    Ok(asset)
+    Ok((asset, check.repo_slug.clone()))
 }
 
 #[derive(Serialize, Clone)]
@@ -531,7 +616,7 @@ async fn download_release(app: AppHandle, tag_name: String, asset_name: String) 
     blocking(move || {
         let state = app.state::<AppState>();
         let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        let (asset, _) = cached_asset(&state, &tag_name, &asset_name)?;
         let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
         if let Some(window) = app.get_webview_window("main") {
             dialog = dialog.set_parent(&window);
@@ -544,6 +629,12 @@ async fn download_release(app: AppHandle, tag_name: String, asset_name: String) 
     .await
 }
 
+/// Download a release asset of the last check and replace the running app with it, then exit.
+///
+/// Only the app's own `COMBoardDiff.exe` (directly or inside a .zip) is installed, after a native
+/// confirmation naming the repository, release and asset. The download is staged, and the swap script
+/// written, next to the installed exe: a folder this process has just proved it can write, and which is
+/// protected when the app is installed for all users, so nothing less privileged can swap them.
 #[tauri::command]
 async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<()> {
     if cfg!(debug_assertions) {
@@ -553,22 +644,44 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     blocking(move || {
         let state = handle.state::<AppState>();
         let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        let (asset, repo_slug) = cached_asset(&state, &tag_name, &asset_name)?;
         if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
             return Err("This release has no checksum; use Download… and install manually.".into());
         }
+        check_installable_asset_name(&asset.name).map_err(|e| e.to_string())?;
         let target = std::env::current_exe().map_err(|e| format!("Could not locate the running app: {e}"))?;
-        if let Some(dir) = target.parent().filter(|d| !can_write_directory(d)) {
-            return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", dir.display()));
+        let target_dir = target.parent().ok_or("Could not locate the running app's folder.")?.to_path_buf();
+        if !can_write_directory(&target_dir) {
+            return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", target_dir.display()));
+        }
+        let warning = if is_default_repo(&repo_slug) {
+            String::new()
+        } else {
+            format!("WARNING: {repo_slug} is not the official update repository ({DEFAULT_REPO_SLUG}). Only continue if you trust its owner.\n\n")
+        };
+        let message = format!(
+            "{warning}Install {tag_name} ({}) from github.com/{repo_slug}, replace the installed program and restart it?\n\n\
+             The application will close while it updates.",
+            asset.name
+        );
+        if !confirm_native(&handle, "Install & Restart", message, "Install & Restart") {
+            return Err("Install cancelled.".into());
         }
         let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem);
-        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), None).map_err(|e| e.to_string())?;
-        let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
-        let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-        let source = if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())? } else { downloaded };
-        state.with_session(&handle, |s, now| s.disconnect(now));
-        launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())?;
-        Ok(())
+        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), Some(&target_dir)).map_err(|e| e.to_string())?;
+        let staged = (|| {
+            let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
+            let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+            if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string()) } else { Ok(downloaded) }
+        })();
+        let launched = staged.and_then(|source| {
+            state.with_session(&handle, |s, now| s.disconnect(now));
+            launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())
+        });
+        if launched.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        launched.map(|_| ())
     })
     .await?;
     app.exit(0);

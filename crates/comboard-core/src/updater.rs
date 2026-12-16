@@ -30,8 +30,17 @@ pub const DEFAULT_REPO_SLUG: &str = "max071985/com-helper";
 pub const DEFAULT_REPO_URL: &str = "https://github.com/max071985/com-helper";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/max071985/com-helper/releases";
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
+/// Total budget of one GitHub API request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// Total sanity cap of one download hop. Slow links are bounded by `IDLE_TIMEOUT` instead: the body may
+/// take as long as it needs while data keeps arriving (the size cap and the cancel flag bound the work).
+pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// Budget for DNS, TCP and TLS setup of every request.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest wait for the response headers, and for each read of the body (restarts on every read).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The only executable Install & Restart puts in place of the running app.
+pub const APP_EXE_NAME: &str = "COMBoardDiff.exe";
 pub const SETTINGS_SCHEMA_VERSION: i64 = 1;
 pub const MAX_API_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_DOWNLOAD_BYTES: u64 = 250 * 1024 * 1024;
@@ -549,29 +558,39 @@ pub trait HttpGet: Send + Sync {
 pub struct UreqTransport;
 
 impl HttpGet for UreqTransport {
+    /// `timeout` is the request's total budget; connecting and every read are also bounded on their own.
     fn get(&self, url: &str, headers: &[(&str, String)], timeout: Duration) -> Result<HttpResponse, String> {
-        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(timeout))
-            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
-            .build()
-            .into();
-        let mut req = agent.get(url);
-        for (k, v) in headers {
-            req = req.header(*k, v.as_str());
-        }
-        let resp = req.call().map_err(|e| e.to_string())?;
-        let status = resp.status().as_u16();
-        let hdrs = resp
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_string()))
-            .collect();
-        let body = resp.into_body().into_with_config().limit(u64::MAX).reader();
-        Ok(HttpResponse { status, headers: hdrs, body: Box::new(body) })
+        ureq_get(url, headers, timeout, IDLE_TIMEOUT.min(timeout))
     }
+}
+
+/// One GET with a total budget of `total`, `CONNECT_TIMEOUT` (at most `total`) to connect, and
+/// `idle` for the response headers and for each body read.
+fn ureq_get(url: &str, headers: &[(&str, String)], total: Duration, idle: Duration) -> Result<HttpResponse, String> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(total))
+        .timeout_connect(Some(CONNECT_TIMEOUT.min(total)))
+        .timeout_recv_response(Some(idle))
+        .timeout_per_read(Some(idle))
+        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .build()
+        .into();
+    let mut req = agent.get(url);
+    for (k, v) in headers {
+        req = req.header(*k, v.as_str());
+    }
+    let resp = req.call().map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let hdrs = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let body = resp.into_body().into_with_config().limit(u64::MAX).reader();
+    Ok(HttpResponse { status, headers: hdrs, body: Box::new(body) })
 }
 
 fn join_location(current: &str, location: &str) -> String {
@@ -855,7 +874,23 @@ pub fn download_release_asset(
     result
 }
 
-/// Extract the app's .exe from a release zip (no Zip Slip: only the file name is used).
+/// True if `name` is exactly the app's executable name, `COMBoardDiff.exe` (any case).
+pub fn is_app_exe_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(APP_EXE_NAME)
+}
+
+/// The release assets Install & Restart accepts: the app's own `COMBoardDiff.exe`, or a `.zip`
+/// that `extract_exe_from_zip` searches for it. Any other executable (an installer, a driver) is
+/// refused, so it can never replace the app; `Download…` still saves such assets.
+pub fn check_installable_asset_name(name: &str) -> Result<(), UpdateError> {
+    if is_app_exe_name(name) || name.to_ascii_lowercase().ends_with(".zip") {
+        return Ok(());
+    }
+    err(format!("Only {APP_EXE_NAME} (or a .zip containing it) can be installed; use Download… for {}.", pytext::repr(name)))
+}
+
+/// Extract the app's `COMBoardDiff.exe` from a release zip (no Zip Slip: only the file name is used).
+/// An archive without it is refused rather than installing some other executable.
 pub fn extract_exe_from_zip(zip_path: &Path, dest_dir: &Path, max_bytes: u64) -> Result<PathBuf, UpdateError> {
     let fail = |e: &dyn std::fmt::Display| UpdateError(format!("Could not read update archive: {e}"));
     fs::create_dir_all(dest_dir).map_err(|e| fail(&e))?;
@@ -865,22 +900,18 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_dir: &Path, max_bytes: u64) ->
         return err("Archive contains too many entries.");
     }
     let base = |n: &str| n.rsplit(['/', '\\']).next().unwrap_or("").to_string();
-    let mut exes = Vec::new();
+    let mut found = None;
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| fail(&e))?;
-        if !entry.is_dir() && base(entry.name()).to_lowercase().ends_with(".exe") {
-            exes.push((i, entry.name().to_string(), entry.size()));
+        if !entry.is_dir() && is_app_exe_name(&base(entry.name())) {
+            found = Some((i, entry.name().to_string(), entry.size()));
+            break;
         }
     }
     let zip_name = zip_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if exes.is_empty() {
-        return err(format!("No .exe file found inside archive '{zip_name}'."));
-    }
-    let (idx, entry_name, size) = exes
-        .iter()
-        .find(|(_, n, _)| matches!(base(n).to_lowercase().as_str(), "comboarddiff.exe" | "com-helper.exe"))
-        .unwrap_or(&exes[0])
-        .clone();
+    let Some((idx, entry_name, size)) = found else {
+        return err(format!("No {APP_EXE_NAME} found inside archive '{zip_name}'."));
+    };
     if size > max_bytes {
         return err(format!("Archive entry '{entry_name}' exceeds maximum allowed size ({max_bytes} bytes)."));
     }
@@ -939,8 +970,33 @@ pub fn can_write_directory(path: &Path) -> bool {
     }
 }
 
-/// A .bat that waits for `pid` to exit, replaces `target_exe` (with backup/rollback)
-/// and relaunches it.
+/// The backup the swap script leaves next to `target_exe`; the new version deletes it once it starts.
+pub fn update_backup_path(target_exe: &Path) -> PathBuf {
+    let mut name = target_exe.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// Delete the previous version kept by the last self-update (call once the app has started).
+pub fn remove_update_backup(current_exe: &Path) -> io::Result<()> {
+    match fs::remove_file(update_backup_path(current_exe)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// A .bat that waits for `pid` to exit, replaces `target_exe` and relaunches it.
+///
+/// * If the app is still running after ~30 s, nothing is replaced or relaunched.
+/// * The old exe is moved to `<target>.bak` first; if that fails the swap is abandoned and the
+///   untouched old exe is relaunched.
+/// * The copy is verified byte for byte (`fc /B`). On failure the partial file is removed and the
+///   backup restored, and the app is relaunched only if the restore worked: a truncated exe is never started.
+/// * The backup is kept for the new version to delete when it starts (`remove_update_backup`).
+/// * Every exit path removes `cleanup_dir` and the script itself.
+///
+/// System tools are called by their `%SystemRoot%\System32` path. `chcp` stays bare for parity with the
+/// Python goldens; the script runs with System32 as its working directory, which cmd searches first.
 pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Path, cleanup_dir: Option<&Path>) -> Result<String, UpdateError> {
     if pid <= 0 {
         return err(format!("Invalid process ID for update script: {pid}"));
@@ -948,6 +1004,7 @@ pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Pat
     let src = validate_batch_path(source_exe, "source_exe")?;
     let dst = validate_batch_path(target_exe, "target_exe")?;
     let bak = format!("{dst}.bak");
+    let dst_dir = Path::new(&dst).parent().map_or_else(|| dst.clone(), |d| d.to_string_lossy().into_owned());
     let mut cleanup_line = String::new();
     if let Some(dir) = cleanup_dir {
         let resolved = resolve_path(dir);
@@ -965,33 +1022,58 @@ pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Pat
         format!("set \"SRC={src}\"\r\n"),
         format!("set \"DST={dst}\"\r\n"),
         format!("set \"BAK={bak}\"\r\n"),
+        format!("set \"DIR={dst_dir}\"\r\n"),
+        "set \"SYS=%SystemRoot%\\System32\"\r\n".into(),
         "set /a COUNT=0\r\n".into(),
         ":wait_loop\r\n".into(),
-        "tasklist /FI \"PID eq %PID%\" 2>nul | findstr /R /C:\" %PID% \" >nul\r\n".into(),
+        "\"%SYS%\\tasklist.exe\" /FI \"PID eq %PID%\" 2>nul | \"%SYS%\\findstr.exe\" /R /C:\" %PID% \" >nul\r\n".into(),
         "if not errorlevel 1 (\r\n".into(),
         "    set /a COUNT+=1\r\n".into(),
-        "    if %COUNT% GEQ 30 goto do_replace\r\n".into(),
-        "    ping -n 2 127.0.0.1 >nul\r\n".into(),
+        "    if %COUNT% GEQ 30 goto done\r\n".into(),
+        "    \"%SYS%\\PING.EXE\" -n 2 127.0.0.1 >nul\r\n".into(),
         "    goto wait_loop\r\n".into(),
         ")\r\n".into(),
-        ":do_replace\r\n".into(),
         "if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n".into(),
-        "if exist \"%DST%\" copy /Y \"%DST%\" \"%BAK%\" >nul 2>&1\r\n".into(),
-        "copy /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n".into(),
-        "if errorlevel 1 (\r\n".into(),
-        "    if exist \"%BAK%\" copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n".into(),
-        "    if exist \"%DST%\" start \"\" \"%DST%\"\r\n".into(),
-        "    exit /b 1\r\n".into(),
+        "if exist \"%DST%\" (\r\n".into(),
+        "    move /Y \"%DST%\" \"%BAK%\" >nul 2>&1\r\n".into(),
+        "    if errorlevel 1 goto relaunch\r\n".into(),
         ")\r\n".into(),
-        "if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n".into(),
-        "start \"\" \"%DST%\"\r\n".into(),
+        "copy /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n".into(),
+        "if errorlevel 1 goto rollback\r\n".into(),
+        "\"%SYS%\\fc.exe\" /B \"%SRC%\" \"%DST%\" >nul 2>&1\r\n".into(),
+        "if errorlevel 1 goto rollback\r\n".into(),
+        "goto relaunch\r\n".into(),
+        ":rollback\r\n".into(),
+        "del /F /Q \"%DST%\" >nul 2>&1\r\n".into(),
+        "if not exist \"%BAK%\" goto done\r\n".into(),
+        "move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n".into(),
+        "if errorlevel 1 goto done\r\n".into(),
+        ":relaunch\r\n".into(),
+        "start \"\" /D \"%DIR%\" \"%DST%\"\r\n".into(),
+        ":done\r\n".into(),
         cleanup_line,
         "del /F /Q \"%~f0\" >nul 2>&1\r\n".into(),
     ]
     .concat())
 }
 
+/// The folder the update script runs in: `%SystemRoot%\System32`, so nothing the script starts by a bare
+/// name can be picked up from a user-writable working directory.
+#[cfg(windows)]
+fn system32_dir() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+}
+
 /// Write and start the detached self-update script; the caller should then exit.
+///
+/// The script is written next to `target_exe` (a folder the caller has checked it can write, and which
+/// is protected when the app is installed somewhere only an administrator can write). Callers should
+/// stage `source_exe` there too: a script or staged exe in a user-writable folder could be swapped by an
+/// unprivileged process before an elevated script runs it.
 pub fn launch_windows_self_update(source_exe: &Path, target_exe: &Path, cleanup_dir: Option<&Path>) -> Result<PathBuf, UpdateError> {
     let (src, dst) = (resolve_path(source_exe), resolve_path(target_exe));
     let is_exe = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
@@ -999,22 +1081,16 @@ pub fn launch_windows_self_update(source_exe: &Path, target_exe: &Path, cleanup_
         return err("Self-update source and target must both be .exe files.");
     }
     let script = build_windows_update_script(i64::from(std::process::id()), &src, &dst, cleanup_dir)?;
-    let dir = default_updates_dir();
-    fs::create_dir_all(&dir).map_err(|e| UpdateError(format!("Could not prepare the update: {e}")))?;
+    let dir = dst.parent().map(Path::to_path_buf).ok_or_else(|| UpdateError("Could not prepare the update: no target folder.".into()))?;
     let bat = dir.join(format!("apply_update_{}.bat", crate::workflow::new_id()));
     validate_batch_path(&bat, "update_script")?;
     fs::write(&bat, script).map_err(|e| UpdateError(format!("Could not prepare the update: {e}")))?;
     #[cfg(windows)]
-    let cmd_exe = std::env::var_os("SystemRoot")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("System32")
-        .join("cmd.exe");
+    let (cmd_exe, work_dir) = (system32_dir().join("cmd.exe"), system32_dir());
     #[cfg(not(windows))]
-    let cmd_exe = PathBuf::from("cmd.exe");
+    let (cmd_exe, work_dir) = (PathBuf::from("cmd.exe"), dir.clone());
     let mut cmd = std::process::Command::new(&cmd_exe);
-    cmd.arg("/d").arg("/c").arg(&bat).current_dir(&dir);
+    cmd.arg("/d").arg("/c").arg(&bat).current_dir(&work_dir);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1026,6 +1102,62 @@ pub fn launch_windows_self_update(source_exe: &Path, target_exe: &Path, cleanup_
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn().map_err(|e| UpdateError(format!("Could not start the update: {e}")))?;
+    if let Err(e) = cmd.spawn() {
+        let _ = fs::remove_file(&bat);
+        return err(format!("Could not start the update: {e}"));
+    }
     Ok(bat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// Serve one response whose body arrives in `chunks`, each after its delay.
+    fn serve(chunks: Vec<(Duration, &'static [u8])>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = io::BufReader::new(sock.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let len: usize = chunks.iter().map(|(_, c)| c.len()).sum();
+            let _ = write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+            for (delay, chunk) in chunks {
+                thread::sleep(delay);
+                if sock.write_all(chunk).and_then(|()| sock.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        url
+    }
+
+    /// COR-UPD-5: a body that keeps trickling in may take longer than the idle bound in total.
+    #[test]
+    fn slow_but_steady_body_outlives_the_idle_timeout() {
+        let gap = Duration::from_millis(250);
+        let url = serve(vec![(gap, b"ab"), (gap, b"cd"), (gap, b"ef"), (gap, b"gh")]);
+        let resp = ureq_get(&url, &[], Duration::from_secs(20), Duration::from_millis(700)).unwrap();
+        let mut body = String::new();
+        resp.body.take(64).read_to_string(&mut body).unwrap();
+        assert_eq!(body, "abcdefgh");
+    }
+
+    /// ...while a stalled body still fails after the idle bound, long before the total budget.
+    #[test]
+    fn stalled_body_fails_after_the_idle_timeout() {
+        let url = serve(vec![(Duration::ZERO, b"ab"), (Duration::from_secs(5), b"cd")]);
+        let started = std::time::Instant::now();
+        let resp = ureq_get(&url, &[], Duration::from_secs(60), Duration::from_millis(400)).unwrap();
+        let mut body = Vec::new();
+        assert!(resp.body.take(64).read_to_end(&mut body).is_err());
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    }
 }
