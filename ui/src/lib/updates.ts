@@ -1,5 +1,53 @@
 import type { ReleaseAsset } from "./api";
 
+/** Same as updater.rs DEFAULT_REPO_SLUG: the official release repository. */
+export const DEFAULT_REPO_SLUG = "max071985/com-helper";
+
+/** GitHub slugs are case-insensitive. */
+export function isDefaultSlug(slug: string): boolean {
+  return slug.trim().toLowerCase() === DEFAULT_REPO_SLUG.toLowerCase();
+}
+
+type PreToken = number | string;
+const VERSION_RE = /^(?:[a-zA-Z_-]*?)(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function parseVersion(raw: string): { core: number[]; pre: PreToken[] } | null {
+  const m = VERSION_RE.exec(raw.trim());
+  if (!m) return null;
+  const core = m[1].split(".").map(Number);
+  const pre: PreToken[] = [];
+  for (const t of m[2] ? m[2].split(".") : []) {
+    if (!t) return null;
+    pre.push(/^\d+$/.test(t) ? Number(t) : t.toLowerCase());
+  }
+  return { core, pre };
+}
+
+/** Same rule as updater.rs compare_versions: -1 / 0 / 1, null when either is unparseable. */
+export function compareVersions(a: string, b: string): number | null {
+  const p = parseVersion(a), q = parseVersion(b);
+  if (!p || !q) return null;
+  const n = Math.max(p.core.length, q.core.length);
+  for (let i = 0; i < n; i++) {
+    const x = p.core[i] ?? 0, y = q.core[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  if (!p.pre.length || !q.pre.length) return p.pre.length === q.pre.length ? 0 : p.pre.length ? -1 : 1;
+  for (let i = 0; i < Math.min(p.pre.length, q.pre.length); i++) {
+    const x = p.pre[i], y = q.pre[i];
+    if (x === y) continue;
+    // Numeric tokens sort before text tokens (PreToken::Num < PreToken::Text).
+    if (typeof x !== typeof y) return typeof x === "number" ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return p.pre.length === q.pre.length ? 0 : p.pre.length < q.pre.length ? -1 : 1;
+}
+
+/** True when installing `release` would replace `current` with an older version. */
+export function isDowngrade(release: string, current: string): boolean {
+  return (compareVersions(release, current) ?? 0) < 0;
+}
+
 /** Same rule as updater.rs select_preferred_asset: named .exe, any .exe, named .zip, any .zip. */
 export function selectPreferredAsset(assets: ReleaseAsset[]): ReleaseAsset | null {
   const named = (n: string) => {
