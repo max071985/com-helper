@@ -21,6 +21,10 @@ pub struct AppState {
     pub cancel: AtomicBool,
     /// True while a release download or install is active.
     pub update_busy: AtomicBool,
+    /// True while auto-baud detection is probing a port.
+    pub auto_baud_busy: AtomicBool,
+    /// Set by `cancel_auto_baud`, polled by the detector.
+    pub auto_baud_cancel: AtomicBool,
     /// Set during app exit so background threads stop cleanly.
     pub shutdown: AtomicBool,
     /// The last result of `check_updates`: the only source of assets `download_release` and
@@ -45,6 +49,8 @@ impl AppState {
             dry_run: Mutex::new(None),
             cancel: AtomicBool::new(false),
             update_busy: AtomicBool::new(false),
+            auto_baud_busy: AtomicBool::new(false),
+            auto_baud_cancel: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             last_check: Mutex::new(None),
             settings: SettingsStore::default(),
@@ -87,10 +93,16 @@ impl AppState {
         emit_all(app, events);
     }
 
+    /// Build a fresh `PortOpener` matching this app's demo mode.
+    pub fn port_opener(&self) -> Box<dyn comboard_core::serial::PortOpener> {
+        if self.demo { Box::new(DemoPorts) } else { Box::new(SystemPorts) }
+    }
+
     /// Stop background work and disconnect any open serial port before the app exits.
     pub fn begin_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
+        self.auto_baud_cancel.store(true, Ordering::SeqCst);
         self.session().disconnect(self.now());
     }
 }

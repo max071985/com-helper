@@ -5,7 +5,7 @@
  */
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
-  api, on, EVENTS, inTauri, DEFAULT_DIFF_OPTIONS, LINE_ENDINGS,
+  api, AUTO_BAUD, on, EVENTS, inTauri, DEFAULT_DIFF_OPTIONS, LINE_ENDINGS,
   type CaptureEvent, type ConnectionEvent, type DiffOptions, type DiffView, type LogEvent,
   type PortInfo, type RecordedInfo, type RunComplete, type RunEvent, type RunMode, type RunState,
   type SerialConfig, type SessionSnapshot, type Slot, type StatusInfo, type StatusTone,
@@ -70,9 +70,11 @@ class AppState {
 
   // ---- connection
   connected = $state(false);
+  detecting = $state(false);
   ports = $state.raw<PortInfo[]>([]);
   portSel = $state("");
   baud = $state("115200");
+  private lastNumericBaud = 115200;
   bytesize = $state("8");
   parity = $state<SerialConfig["parity"]>("None");
   stopbits = $state<SerialConfig["stopbits"]>("1");
@@ -139,6 +141,8 @@ class AppState {
   updateSettings = $state.raw<UpdateSettings | null>(null);
   updateResult = $state.raw<UpdateCheckResult | null>(null);
   updatesOpen = $state(false);
+  helpOpen = $state(false);
+  hoverHelp = $state(true);
   traceOpen = $state(false);
   editorOpen = $state(false);
   editorScript = $state("");
@@ -153,6 +157,7 @@ class AppState {
   dirty = $state(false);
 
   // ================================================================ derived
+  get isAutoBaud(): boolean { return this.baud.trim().toLowerCase() === AUTO_BAUD.toLowerCase(); }
   get bothLogs(): boolean { return this.logs.good.count > 0 && this.logs.test.count > 0; }
   get busy(): boolean { return this.run !== null || this.starting; }
   get showAligned(): boolean {
@@ -276,6 +281,7 @@ class AppState {
   private applyConfig(c: SerialConfig): void {
     this.portSel = c.port;
     this.baud = String(c.baudrate);
+    this.lastNumericBaud = c.baudrate;
     this.bytesize = String(c.bytesize);
     this.parity = c.parity;
     this.stopbits = c.stopbits;
@@ -288,12 +294,16 @@ class AppState {
     if (ui.serial) {
       const s = ui.serial;
       if (s.port) this.portSel = s.port;
-      if (s.baudrate) this.baud = String(s.baudrate);
+      if (s.baudrate) {
+        this.baud = String(s.baudrate);
+        this.lastNumericBaud = s.baudrate;
+      }
       if (s.bytesize) this.bytesize = String(s.bytesize);
       if (s.parity) this.parity = s.parity;
       if (s.stopbits) this.stopbits = s.stopbits;
       this.flow = s.rtscts ? "RTS/CTS" : s.xonxoff ? "XON/XOFF" : "None";
     }
+    if (ui.auto_baud === true) this.baud = AUTO_BAUD;
     if (typeof ui.line_ending === "string" && LINE_ENDINGS.some((l) => l.value === ui.line_ending)) {
       this.lineEnding = ui.line_ending;
     }
@@ -306,6 +316,7 @@ class AppState {
       };
     }
     if (typeof ui.workflow_panel_open === "boolean") this.panelOpen = ui.workflow_panel_open;
+    if (typeof ui.hover_help === "boolean") this.hoverHelp = ui.hover_help;
     this.lastWorkflowId = ui.last_workflow_id;
   }
 
@@ -318,18 +329,22 @@ class AppState {
 
   // ================================================================ settings
   uiSettings(): UiSettings {
+    const parsed = Number(this.baud.trim());
+    const baudrate = Number.isInteger(parsed) && parsed > 0 ? parsed : this.lastNumericBaud;
     return {
       theme: this.themeSetting,
       serial: {
-        port: this.portSel, baudrate: Number(this.baud) || 115200, bytesize: Number(this.bytesize) || 8,
+        port: this.portSel, baudrate, bytesize: Number(this.bytesize) || 8,
         parity: this.parity, stopbits: this.stopbits,
         rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
       },
+      auto_baud: this.isAutoBaud,
       line_ending: this.lineEnding,
       local_echo: this.localEcho,
       diff_options: { ...this.diffOptions, context_lines: sanitizeContextLines(this.diffOptions.context_lines) },
       workflow_panel_open: this.panelOpen,
       last_workflow_id: this.selectedKey && this.selectedKey !== RECORDED_KEY ? this.selectedKey : undefined,
+      hover_help: this.hoverHelp,
     };
   }
 
@@ -379,22 +394,31 @@ class AppState {
     } catch (e) { this.fail("Listing ports", e); }
   }
 
-  buildConfig(): SerialConfig | string {
+  buildPortBaseConfig(): SerialConfig | string {
     const port = this.portSel.trim();
     if (!port) return "Select a COM port first.";
-    const baud = Number(this.baud.trim());
-    if (!Number.isInteger(baud) || baud <= 0) return "Baud rate must be a positive integer.";
     return {
-      port, baudrate: baud, bytesize: Number(this.bytesize), parity: this.parity, stopbits: this.stopbits,
+      port, baudrate: this.lastNumericBaud || 115200, bytesize: Number(this.bytesize), parity: this.parity, stopbits: this.stopbits,
       rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
     };
   }
 
+  buildConfig(): SerialConfig | string {
+    const base = this.buildPortBaseConfig();
+    if (typeof base === "string") return base;
+    const baud = Number(this.baud.trim());
+    if (!Number.isInteger(baud) || baud <= 0) return "Baud rate must be a positive integer.";
+    return { ...base, baudrate: baud };
+  }
+
   async connect(): Promise<boolean> {
+    if (this.detecting) return false;
+    if (this.isAutoBaud) return this.autoDetectAndConnect();
     const cfg = this.buildConfig();
     if (typeof cfg === "string") { this.setStatus(`Connection failed: ${cfg}`, "error"); return false; }
     try {
       await api.connect(cfg);
+      this.lastNumericBaud = cfg.baudrate;
       this.connected = true;
       return true;
     } catch (e) {
@@ -403,7 +427,49 @@ class AppState {
     }
   }
 
+  async autoDetectAndConnect(): Promise<boolean> {
+    if (this.detecting || this.connected) return false;
+    const cfg = this.buildPortBaseConfig();
+    if (typeof cfg === "string") { this.setStatus(`Connection failed: ${cfg}`, "error"); return false; }
+    this.detecting = true;
+    try {
+      const outcome = await api.autoDetectBaud(cfg);
+      if (outcome.status === "found") {
+        this.baud = String(outcome.baudrate);
+        this.lastNumericBaud = outcome.baudrate;
+        this.connected = true;
+        return true;
+      }
+      if (outcome.status === "not_found") {
+        const tried = outcome.tried.length ? outcome.tried.join(", ") : "none";
+        await this.alert(
+          `Could not find a fitting baud rate on ${cfg.port}.\n\n` +
+            `Tried: ${tried}\n\n` +
+            "Make sure the board is powered on and either printing output or responding to Enter, " +
+            "check Advanced serial settings (data bits, parity, stop bits, flow control), or select a baud rate manually.",
+          "No Fit Baud Rate Found",
+          "warning",
+        );
+      }
+      return false;
+    } catch (e) {
+      this.setStatus(`Connection failed: ${errText(e)}`, "error");
+      return false;
+    } finally {
+      this.detecting = false;
+    }
+  }
+
+  async cancelAutoBaud(): Promise<void> {
+    if (!this.detecting) return;
+    try { await api.cancelAutoBaud(); } catch (e) { this.fail("Cancelling auto-baud", e); }
+  }
+
   async toggleConnection(): Promise<void> {
+    if (this.detecting) {
+      await this.cancelAutoBaud();
+      return;
+    }
     if (this.connected) {
       try {
         if (this.run) await api.stopRun();
@@ -423,7 +489,7 @@ class AppState {
 
   // ================================================================ capture / terminal
   async toggleCapture(slot: Slot): Promise<void> {
-    if (this.run) return;
+    if (this.run || this.detecting) return;
     try {
       if (this.capture === slot) { await api.toggleCapture(slot); return; }
       if (this.capture !== null) await api.toggleCapture(this.capture);

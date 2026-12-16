@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use comboard_core::autobaud::{AUTO_BAUD_CANDIDATES, AutoBaudOutcome, ProbeTiming, detect_baudrate};
 use comboard_core::conditions;
 use comboard_core::demo::demo_port_info;
 use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
 use comboard_core::dto::{DiffView, DryRunState, ScriptErrorInfo, StepsDescription, TestResultView};
 use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
-use comboard_core::session::{SessionSnapshot, Slot};
+use comboard_core::session::{SessionSnapshot, Slot, StatusTone};
 use comboard_core::updater::{
     APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport,
     can_write_directory, check_for_updates, check_installable_asset_name, download_release_asset, extract_exe_from_zip,
@@ -40,6 +41,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         write_clipboard,
         list_ports,
         connect,
+        auto_detect_baud,
+        cancel_auto_baud,
         disconnect,
         configure_session,
         toggle_capture,
@@ -120,7 +123,87 @@ fn list_ports(state: State<'_, AppState>) -> Vec<PortInfo> {
 
 #[tauri::command]
 async fn connect(app: AppHandle, config: SerialConfig) -> Res<()> {
-    on_state(app, move |app, state| state.with_session(app, |s, now| s.connect(&config, now))).await
+    on_state(app, move |app, state| {
+        if state.auto_baud_busy.load(Ordering::SeqCst) {
+            return Err("Baud rate detection is in progress.".into());
+        }
+        state.with_session(app, |s, now| s.connect(&config, now))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auto_detect_baud(app: AppHandle, config: SerialConfig) -> Res<AutoBaudOutcome> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = BusyGuard::acquire(&state.auto_baud_busy, "Baud rate detection is already in progress.")?;
+        state.auto_baud_cancel.store(false, Ordering::SeqCst);
+
+        let (line_ending, opener) = state.with_session(&app, |s, _| -> Res<(String, Box<dyn comboard_core::serial::PortOpener>)> {
+            if s.is_connected() {
+                return Err("Disconnect before auto-detecting the baud rate.".into());
+            }
+            s.set_status_message(format!("Auto-detecting baud rate on {}…", config.port), StatusTone::Busy);
+            Ok((s.line_ending().to_string(), state.port_opener()))
+        })?;
+
+        let port_name = config.port.clone();
+        let res = detect_baudrate(
+            &*opener,
+            &config,
+            &line_ending,
+            &AUTO_BAUD_CANDIDATES,
+            ProbeTiming::default(),
+            &state.auto_baud_cancel,
+            |p| {
+                state.with_session(&app, |s, _| {
+                    s.set_status_message(
+                        format!("Auto-detecting baud on {port_name} — trying {} ({}/{})…", p.baudrate, p.index, p.total),
+                        StatusTone::Busy,
+                    );
+                });
+            },
+        );
+
+        match res {
+            Ok(AutoBaudOutcome::Found { baudrate, tried }) => {
+                if state.auto_baud_cancel.load(Ordering::SeqCst) {
+                    state.with_session(&app, |s, _| s.set_status_message("Baud rate detection cancelled", StatusTone::Idle));
+                    return Ok(AutoBaudOutcome::Cancelled { tried });
+                }
+                let winning = SerialConfig { baudrate, ..config };
+                state.with_session(&app, |s, now| -> Res<()> {
+                    s.connect(&winning, now)?;
+                    s.set_status_message(
+                        format!("Auto-detected {baudrate} baud — connected to {} @ {baudrate}", winning.port),
+                        StatusTone::Ok,
+                    );
+                    Ok(())
+                })?;
+                Ok(AutoBaudOutcome::Found { baudrate, tried })
+            }
+            Ok(AutoBaudOutcome::NotFound { tried }) => {
+                state.with_session(&app, |s, _| {
+                    s.set_status_message(format!("No fit baud rate found on {}", config.port), StatusTone::Warn);
+                });
+                Ok(AutoBaudOutcome::NotFound { tried })
+            }
+            Ok(AutoBaudOutcome::Cancelled { tried }) => {
+                state.with_session(&app, |s, _| s.set_status_message("Baud rate detection cancelled", StatusTone::Idle));
+                Ok(AutoBaudOutcome::Cancelled { tried })
+            }
+            Err(e) => {
+                state.with_session(&app, |s, _| s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error));
+                Err(e)
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_auto_baud(state: State<'_, AppState>) {
+    state.auto_baud_cancel.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -594,17 +677,17 @@ fn download_with_progress(app: &AppHandle, cancel: &std::sync::atomic::AtomicBoo
     download_release_asset(&UreqTransport, asset, dest, &mut progress, cancel, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())
 }
 
-struct UpdateGuard<'a>(&'a AtomicBool);
+struct BusyGuard<'a>(&'a AtomicBool);
 
-impl<'a> UpdateGuard<'a> {
-    fn acquire(flag: &'a AtomicBool) -> Res<Self> {
+impl<'a> BusyGuard<'a> {
+    fn acquire(flag: &'a AtomicBool, err: &str) -> Res<Self> {
         flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| Self(flag))
-            .map_err(|_| "An update download or installation is already in progress.".to_string())
+            .map_err(|_| err.to_string())
     }
 }
 
-impl Drop for UpdateGuard<'_> {
+impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
@@ -615,7 +698,7 @@ impl Drop for UpdateGuard<'_> {
 async fn download_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<Option<String>> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let _guard = UpdateGuard::acquire(&state.update_busy)?;
+        let _guard = BusyGuard::acquire(&state.update_busy, "An update download or installation is already in progress.")?;
         let (asset, _) = cached_asset(&state, &tag_name, &asset_name)?;
         let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
         if let Some(window) = app.get_webview_window("main") {
@@ -643,7 +726,7 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
-        let _guard = UpdateGuard::acquire(&state.update_busy)?;
+        let _guard = BusyGuard::acquire(&state.update_busy, "An update download or installation is already in progress.")?;
         let (asset, repo_slug) = cached_asset(&state, &tag_name, &asset_name)?;
         if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
             return Err("This release has no checksum; use Download… and install manually.".into());

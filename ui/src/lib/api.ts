@@ -40,7 +40,13 @@ export interface PortInfo {
   label: string; // "COM3 — Silicon Labs CP210x"
 }
 
+export const AUTO_BAUD = "Auto";
 export const COMMON_BAUDRATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+export type AutoBaudOutcome =
+  | { status: "found"; baudrate: number; tried: number[] }
+  | { status: "not_found"; tried: number[] }
+  | { status: "cancelled"; tried: number[] };
 export const LINE_ENDINGS: { label: string; value: string }[] = [
   { label: "CRLF (\\r\\n)", value: "\r\n" },
   { label: "LF (\\n)", value: "\n" },
@@ -311,11 +317,13 @@ export interface UpdateSettings {
 export interface UiSettings {
   theme?: "light" | "dark" | "system";
   serial?: Partial<SerialConfig>;
+  auto_baud?: boolean;
   line_ending?: string;
   local_echo?: boolean;
   diff_options?: Partial<DiffOptions>;
   workflow_panel_open?: boolean;
   last_workflow_id?: string;
+  hover_help?: boolean;
 }
 
 // ---------------------------------------------------------------- session commands
@@ -325,6 +333,8 @@ export const api = {
   getSnapshot: () => invoke<SessionSnapshot>("get_snapshot"),
   listPorts: () => invoke<PortInfo[]>("list_ports"),
   connect: (config: SerialConfig) => invoke<void>("connect", { config }),
+  autoDetectBaud: (config: SerialConfig) => invoke<AutoBaudOutcome>("auto_detect_baud", { config }),
+  cancelAutoBaud: () => invoke<void>("cancel_auto_baud"),
   disconnect: () => invoke<void>("disconnect"),
   /** Line ending for typed commands and recordings; local echo of "> cmd" lines into the log. */
   configureSession: (lineEnding: string, localEcho: boolean) =>

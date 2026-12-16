@@ -438,6 +438,18 @@ impl Session {
         self.local_echo = local_echo;
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.serial.is_connected()
+    }
+
+    pub fn line_ending(&self) -> &str {
+        &self.line_ending
+    }
+
+    pub fn set_status_message(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.set_status(text, tone);
+    }
+
     // ------------------------------------------------------------------ capture & terminal
 
     /// Start recording into `slot`, or stop if it is already recording.

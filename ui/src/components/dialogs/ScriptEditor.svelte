@@ -5,6 +5,7 @@
   import DryRunDialog from "./DryRunDialog.svelte";
   import { api, type StepView, type Workflow, type WorkflowStep } from "../../lib/api";
   import { highlightScript } from "../../lib/highlight";
+  import { help } from "../../lib/help-tooltip.svelte";
   import { errText } from "../../lib/format";
   import { SNIPPETS, QUICK_REFERENCE, EDITOR_INTRO } from "../../lib/script-help";
 
@@ -280,10 +281,10 @@
   <p class="intro muted">{EDITOR_INTRO}</p>
 
   <div class="toolbar" role="toolbar" aria-label="Script tools">
-    <button onclick={() => check(false)}>✓ Check Script</button>
-    <button onclick={startDryRun}>▶ Dry Run…</button>
+    <button onclick={() => check(false)} use:help={"seCheck"}>✓ Check Script</button>
+    <button onclick={startDryRun} use:help={"seDryRun"}>▶ Dry Run…</button>
     <div class="snip-wrap">
-      <button aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>Snippets ▾</button>
+      <button aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)} use:help={"seSnippets"}>Snippets ▾</button>
       {#if menuOpen}
         <div class="menu" role="menu">
           {#each SNIPPETS as s, i (s.title)}
@@ -292,10 +293,10 @@
         </div>
       {/if}
     </div>
-    <button aria-pressed={panel === "tester"} class:on={panel === "tester"} onclick={() => togglePanel("tester")}>Pattern Tester</button>
-    <button onclick={openGuide}>? Scripting Guide</button>
+    <button aria-pressed={panel === "tester"} class:on={panel === "tester"} onclick={() => togglePanel("tester")} use:help={"seTester"}>Pattern Tester</button>
+    <button onclick={openGuide} use:help={"scriptingGuide"}>? Scripting Guide</button>
     <span class="grow"></span>
-    <button aria-pressed={panel === "reference"} class:on={panel === "reference"} onclick={() => togglePanel("reference")}>
+    <button aria-pressed={panel === "reference"} class:on={panel === "reference"} onclick={() => togglePanel("reference")} use:help={"seReference"}>
       Quick Reference
     </button>
   </div>
