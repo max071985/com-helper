@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,19 @@ const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT_MS: u32 = 5_000;
 /// Prefix of the error [`SerialManager::write`] returns for a stalled write; the link stays up.
 pub const WRITE_TIMED_OUT: &str = "Write timed out";
+/// Longest one write call to the port can block: the OS write timeout set on Windows, the
+/// port timeout elsewhere.
+#[cfg(windows)]
+const WRITE_CALL_TIMEOUT: Duration = Duration::from_millis(WRITE_TIMEOUT_MS as u64);
+#[cfg(not(windows))]
+const WRITE_CALL_TIMEOUT: Duration = READ_TIMEOUT;
+/// Total time one [`SerialManager::write`] may take. After a short write, another write call
+/// is started only if it could block for its full [`WRITE_CALL_TIMEOUT`] and still end before
+/// this, so a slow drip of short writes cannot hold the caller for many write timeouts in a
+/// row. (On Windows the two are equal: a short write means the write timeout fired, and it is
+/// reported as stalled at once.) [`SerialManager::send_command`] may first flush a partial
+/// line, a separate write with the same bound.
+const WRITE_STALL_CAP: Duration = Duration::from_millis(5_000);
 
 /// Lock a mutex, ignoring poisoning (release builds abort on panic anyway).
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -251,17 +264,12 @@ impl TextDecoder {
         if text.is_empty() {
             return text;
         }
-        if self.pending_cr {
-            if let Some(rest) = text.strip_prefix('\n') {
-                text = rest.to_string();
-            }
-            self.pending_cr = false;
+        if self.pending_cr && text.starts_with('\n') {
+            text.remove(0);
         }
-        if text.ends_with('\r') {
-            self.pending_cr = true;
-            text.pop();
-            text.push('\n');
-        }
+        // Remember a trailing CR without touching the text: rewriting it to LF here would turn
+        // a trailing "\r\r" into "\r\n", which the fold below collapses into one line break.
+        self.pending_cr = text.ends_with('\r');
         text.replace("\r\n", "\n").replace('\r', "\n")
     }
 
@@ -272,10 +280,11 @@ impl TextDecoder {
 }
 
 /// Something the reader thread reports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", content = "text", rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerialEvent {
-    Data(String),
+    /// Decoded text and the moment the reader received its bytes from the port, so the
+    /// session can time output by arrival rather than by when it happened to poll.
+    Data { text: String, at: Instant },
     Disconnected(String),
     Error(String),
 }
@@ -462,6 +471,8 @@ struct Active {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    /// A write timed out after some bytes went out: the board may hold a partial command line.
+    line_dirty: Arc<AtomicBool>,
     done: Receiver<()>,
 }
 
@@ -506,9 +517,10 @@ impl SerialManager {
                     match reader.read(&mut buf) {
                         Ok(0) => thread::sleep(Duration::from_millis(5)),
                         Ok(n) => {
+                            let at = Instant::now();
                             let text = decoder.feed(&buf[..n]);
                             if !text.is_empty() {
-                                let _ = tx.send(SerialEvent::Data(text));
+                                let _ = tx.send(SerialEvent::Data { text, at });
                             }
                         }
                         Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
@@ -523,14 +535,20 @@ impl SerialManager {
                 }
                 let tail = decoder.finish();
                 if !tail.is_empty() {
-                    let _ = tx.send(SerialEvent::Data(tail));
+                    let _ = tx.send(SerialEvent::Data { text: tail, at: Instant::now() });
                 }
                 drop(reader);
                 let _ = done_tx.send(());
             })
             .map_err(|e| e.to_string())?;
-        *lock(&self.active) =
-            Some(Active { config: config.clone(), writer: Arc::new(Mutex::new(writer)), stop, closed, done });
+        *lock(&self.active) = Some(Active {
+            config: config.clone(),
+            writer: Arc::new(Mutex::new(writer)),
+            stop,
+            closed,
+            line_dirty: Arc::default(),
+            done,
+        });
         Ok(())
     }
 
@@ -545,25 +563,39 @@ impl SerialManager {
     }
 
     /// Write raw bytes. A real I/O error closes the connection and reports it; a write that
-    /// stalls (flow control) returns `Err("Write timed out ...")` and leaves the link up.
+    /// stalls (flow control) returns `Err("Write timed out ...")` and leaves the link up. If
+    /// part of the data already went out, the line is marked dirty (see
+    /// [`SerialManager::flush_partial_line`]).
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
-        let (writer, closed) = {
+        let (writer, closed, line_dirty) = {
             let guard = lock(&self.active);
             match guard.as_ref().filter(|a| !a.closed.load(Ordering::SeqCst)) {
-                Some(a) => (a.writer.clone(), a.closed.clone()),
+                Some(a) => (a.writer.clone(), a.closed.clone(), a.line_dirty.clone()),
                 None => return Err("Serial port is not connected.".into()),
             }
         };
         let mut w = lock(&writer);
+        let deadline = Instant::now() + WRITE_STALL_CAP;
         let mut sent = 0;
+        let timed_out = |sent: usize| {
+            // `sent` is only a lower bound (an adapter may still push out what it buffered),
+            // so any partial command is assumed to be sitting in the board's input line.
+            if sent > 0 {
+                line_dirty.store(true, Ordering::SeqCst);
+            }
+            Err(format!("{WRITE_TIMED_OUT} ({sent} of {} bytes sent; check flow control)", data.len()))
+        };
         while sent < data.len() {
             match w.write(&data[sent..]) {
-                Ok(0) => return Err(format!("{WRITE_TIMED_OUT} ({sent} of {} bytes sent; check flow control)", data.len())),
-                Ok(n) => sent += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
-                    return Err(format!("{WRITE_TIMED_OUT} ({sent} of {} bytes sent; check flow control)", data.len()));
+                Ok(0) => return timed_out(sent),
+                Ok(n) => {
+                    sent += n;
+                    if sent < data.len() && deadline.saturating_duration_since(Instant::now()) < WRITE_CALL_TIMEOUT {
+                        return timed_out(sent);
+                    }
                 }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return timed_out(sent),
                 Err(e) => {
                     closed.store(true, Ordering::SeqCst);
                     let _ = self.tx.send(SerialEvent::Disconnected(e.to_string()));
@@ -574,9 +606,35 @@ impl SerialManager {
         Ok(data.len())
     }
 
-    /// Send a CLI command followed by `line_ending`.
+    /// Send a CLI command followed by `line_ending`, first terminating a partial command a
+    /// stalled write may have left on the board (see [`SerialManager::flush_partial_line`]).
     pub fn send_command(&self, command: &str, line_ending: &str) -> Result<usize, String> {
+        self.flush_partial_line(line_ending)?;
         self.write(format!("{command}{line_ending}").as_bytes())
+    }
+
+    /// Whether a timed-out write left part of a command in the board's input line.
+    pub fn line_dirty(&self) -> bool {
+        lock(&self.active).as_ref().is_some_and(|a| a.line_dirty.load(Ordering::SeqCst))
+    }
+
+    /// If a timed-out write left a partial command on the board, send `line_ending` on its own
+    /// so the board finishes (and rejects) that line instead of prefixing it to the next
+    /// command. Returns whether anything was sent. With no line ending there is nothing to
+    /// terminate the line with, so the flag is just cleared.
+    pub fn flush_partial_line(&self, line_ending: &str) -> Result<bool, String> {
+        let dirty = lock(&self.active).as_ref().is_some_and(|a| a.line_dirty.swap(false, Ordering::SeqCst));
+        if !dirty || line_ending.is_empty() {
+            return Ok(false);
+        }
+        if let Err(e) = self.write(line_ending.as_bytes()) {
+            // The partial command is still on the board: flush it before the next send.
+            if let Some(a) = lock(&self.active).as_ref() {
+                a.line_dirty.store(true, Ordering::SeqCst);
+            }
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// Everything the reader reported since the last call.
@@ -584,7 +642,7 @@ impl SerialManager {
         let rx = lock(&self.rx);
         let mut events: Vec<SerialEvent> = rx.try_iter().collect();
         // A dead connection is cleaned up once the UI has heard about it.
-        if events.iter().any(|e| !matches!(e, SerialEvent::Data(_))) {
+        if events.iter().any(|e| !matches!(e, SerialEvent::Data { .. })) {
             let mut guard = lock(&self.active);
             if guard.as_ref().is_some_and(|a| a.closed.load(Ordering::SeqCst)) {
                 if let Some(a) = guard.take() {
@@ -614,6 +672,29 @@ mod tests {
         assert_eq!(d.feed(b"\nb\r\nc\rd"), "b\nc\nd");
         assert_eq!(d.feed(b"\r"), "\n");
         assert_eq!(d.feed(b"x"), "x");
+    }
+
+    #[test]
+    fn decoder_output_does_not_depend_on_read_boundaries() {
+        for raw in [&b"x\r\r\ny"[..], b"x\r\ry", b"ok\r\r\r", b"a\r\n\r\nb\r"] {
+            let whole = TextDecoder::new().feed(raw);
+            for cut in 0..=raw.len() {
+                let mut d = TextDecoder::new();
+                let split = d.feed(&raw[..cut]) + &d.feed(&raw[cut..]);
+                assert_eq!(split, whole, "{raw:?} split at {cut}");
+            }
+        }
+        assert_eq!(TextDecoder::new().feed(b"x\r\r\ny"), "x\n\ny");
+        assert_eq!(TextDecoder::new().feed(b"x\r\ry"), "x\n\ny");
+        // Every pair of cuts too, so a lone CR chunk between two others is covered.
+        let raw = b"x\r\r\ny";
+        for i in 0..=raw.len() {
+            for j in i..=raw.len() {
+                let mut d = TextDecoder::new();
+                let split = d.feed(&raw[..i]) + &d.feed(&raw[i..j]) + &d.feed(&raw[j..]);
+                assert_eq!(split, "x\n\ny", "cuts at {i} and {j}");
+            }
+        }
     }
 
     #[test]

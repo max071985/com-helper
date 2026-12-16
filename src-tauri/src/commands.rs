@@ -6,16 +6,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use comboard_core::autobaud::{AUTO_BAUD_CANDIDATES, AutoBaudOutcome, ProbeTiming, detect_baudrate};
 use comboard_core::conditions;
 use comboard_core::demo::demo_port_info;
-use comboard_core::diff::DiffOptions;
+use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
 use comboard_core::dto::{DiffView, DryRunState, ScriptErrorInfo, StepsDescription, TestResultView};
 use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
-use comboard_core::session::{SessionSnapshot, Slot};
+use comboard_core::session::{SessionSnapshot, Slot, StatusTone};
 use comboard_core::updater::{
-    APP_VERSION, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport, check_for_updates,
-    can_write_directory, download_release_asset, extract_exe_from_zip, launch_windows_self_update, safe_staging_subdir, validate_https_url,
-    validate_release_download_url, validate_repo_slug,
+    APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport,
+    can_write_directory, check_for_updates, check_installable_asset_name, compare_versions, download_release_asset, extract_exe_from_zip,
+    launch_windows_self_update, safe_staging_subdir, validate_https_url, validate_release_download_url, validate_repo_slug,
 };
 use comboard_core::workflow::store::WorkflowStore;
 use comboard_core::workflow::{
@@ -25,7 +26,7 @@ use comboard_core::workflow::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 type Res<T> = Result<T, String>;
@@ -40,6 +41,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         write_clipboard,
         list_ports,
         connect,
+        auto_detect_baud,
+        cancel_auto_baud,
         disconnect,
         configure_session,
         toggle_capture,
@@ -88,10 +91,25 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
 use crate::state::AppState;
 
 // ---------------------------------------------------------------- session
+// Every command that takes the session lock runs on a blocking thread (`on_state`), never on the
+// main thread. That keeps the window responsive while a serial write stalls or a diff runs, and it
+// makes every session event go through the event loop's FIFO queue, so the UI receives events in the
+// order they were generated (see `AppState::with_session`).
+
+/// Run `f` with the app state on a blocking thread.
+async fn on_state<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&AppHandle, &AppState) -> Res<T> + Send + 'static) -> Res<T> {
+    blocking(move || f(&app, &app.state::<AppState>())).await
+}
+
+/// Both logs, copied under the session lock so a diff never holds it.
+fn logs_copy(state: &AppState) -> (String, String) {
+    let logs = state.session().snapshot().logs;
+    (logs.good, logs.test)
+}
 
 #[tauri::command]
-fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
-    state.session().snapshot()
+async fn get_snapshot(app: AppHandle) -> Res<SessionSnapshot> {
+    on_state(app, |_, state| Ok(state.session().snapshot())).await
 }
 
 #[tauri::command]
@@ -104,73 +122,197 @@ fn list_ports(state: State<'_, AppState>) -> Vec<PortInfo> {
 }
 
 #[tauri::command]
-fn connect(app: AppHandle, state: State<'_, AppState>, config: SerialConfig) -> Res<()> {
-    state.with_session(&app, |s, now| s.connect(&config, now))
+async fn connect(app: AppHandle, config: SerialConfig) -> Res<()> {
+    on_state(app, move |app, state| {
+        if state.auto_baud_busy.load(Ordering::SeqCst) {
+            return Err("Baud rate detection is in progress.".into());
+        }
+        state.with_session(app, |s, now| s.connect(&config, now))
+    })
+    .await
 }
 
 #[tauri::command]
-fn disconnect(app: AppHandle, state: State<'_, AppState>) {
-    state.with_session(&app, |s, now| s.disconnect(now));
+async fn auto_detect_baud(app: AppHandle, config: SerialConfig) -> Res<AutoBaudOutcome> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = BusyGuard::acquire(&state.auto_baud_busy, "Baud rate detection is already in progress.")?;
+        state.auto_baud_cancel.store(false, Ordering::SeqCst);
+
+        let (line_ending, opener) = state.with_session(&app, |s, _| -> Res<(String, Box<dyn comboard_core::serial::PortOpener>)> {
+            if s.is_connected() {
+                return Err("Disconnect before auto-detecting the baud rate.".into());
+            }
+            s.set_status_message(format!("Auto-detecting baud rate on {}…", config.port), StatusTone::Busy);
+            Ok((s.line_ending().to_string(), state.port_opener()))
+        })?;
+
+        let port_name = config.port.clone();
+        let res = detect_baudrate(
+            &*opener,
+            &config,
+            &line_ending,
+            &AUTO_BAUD_CANDIDATES,
+            ProbeTiming::default(),
+            &state.auto_baud_cancel,
+            |p| {
+                state.with_session(&app, |s, _| {
+                    s.set_status_message(
+                        format!("Auto-detecting baud on {port_name} — trying {} ({}/{})…", p.baudrate, p.index, p.total),
+                        StatusTone::Busy,
+                    );
+                });
+            },
+        );
+
+        match res {
+            Ok(AutoBaudOutcome::Found { baudrate, tried }) => {
+                if state.auto_baud_cancel.load(Ordering::SeqCst) {
+                    state.with_session(&app, |s, _| s.set_status_message("Baud rate detection cancelled", StatusTone::Idle));
+                    return Ok(AutoBaudOutcome::Cancelled { tried });
+                }
+                let winning = SerialConfig { baudrate, ..config };
+                state.with_session(&app, |s, now| -> Res<()> {
+                    if let Err(e) = s.connect(&winning, now) {
+                        // Do not leave the last "trying N…" progress message showing as busy.
+                        s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error);
+                        return Err(e);
+                    }
+                    s.set_status_message(
+                        format!("Auto-detected {baudrate} baud — connected to {} @ {baudrate}", winning.port),
+                        StatusTone::Ok,
+                    );
+                    Ok(())
+                })?;
+                Ok(AutoBaudOutcome::Found { baudrate, tried })
+            }
+            Ok(AutoBaudOutcome::NotFound { tried }) => {
+                state.with_session(&app, |s, _| {
+                    s.set_status_message(format!("No fit baud rate found on {}", config.port), StatusTone::Warn);
+                });
+                Ok(AutoBaudOutcome::NotFound { tried })
+            }
+            Ok(AutoBaudOutcome::Cancelled { tried }) => {
+                state.with_session(&app, |s, _| s.set_status_message("Baud rate detection cancelled", StatusTone::Idle));
+                Ok(AutoBaudOutcome::Cancelled { tried })
+            }
+            Err(e) => {
+                state.with_session(&app, |s, _| s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error));
+                Err(e)
+            }
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn configure_session(state: State<'_, AppState>, line_ending: String, local_echo: bool) {
-    state.session().configure_session(&line_ending, local_echo);
+fn cancel_auto_baud(state: State<'_, AppState>) {
+    state.auto_baud_cancel.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
-fn toggle_capture(app: AppHandle, state: State<'_, AppState>, slot: Slot) -> Res<()> {
-    state.with_session(&app, |s, _| s.toggle_capture(slot))
+async fn disconnect(app: AppHandle) -> Res<()> {
+    on_state(app, |app, state| {
+        state.with_session(app, |s, now| s.disconnect(now));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn send_command(app: AppHandle, state: State<'_, AppState>, slot: Slot, command: String) -> Res<()> {
-    state.with_session(&app, |s, now| s.send_command(slot, &command, now))
+async fn configure_session(app: AppHandle, line_ending: String, local_echo: bool) -> Res<()> {
+    on_state(app, move |_, state| {
+        state.session().configure_session(&line_ending, local_echo);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_log(app: AppHandle, state: State<'_, AppState>, slot: Slot, text: String) -> Res<()> {
-    state.with_session(&app, |s, _| s.set_log(slot, &text))
+async fn toggle_capture(app: AppHandle, slot: Slot) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, _| s.toggle_capture(slot))).await
 }
 
 #[tauri::command]
-fn diff(state: State<'_, AppState>, options: DiffOptions) -> DiffView {
-    state.session().diff(&options)
+async fn send_command(app: AppHandle, slot: Slot, command: String) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, now| s.send_command(slot, &command, now))).await
 }
 
 #[tauri::command]
-fn diff_report(state: State<'_, AppState>, options: DiffOptions) -> String {
-    state.session().diff_report(&options)
+async fn set_log(app: AppHandle, slot: Slot, text: String) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, _| s.set_log(slot, &text))).await
 }
 
 #[tauri::command]
-fn run_workflow(app: AppHandle, state: State<'_, AppState>, workflow: Workflow, mode: RunMode, options: DiffOptions) -> Res<()> {
-    state.with_session(&app, |s, now| s.run_workflow(workflow, mode, options, now))
+async fn diff(app: AppHandle, options: DiffOptions) -> Res<DiffView> {
+    on_state(app, move |_, state| {
+        let (good, test) = logs_copy(state);
+        Ok(DiffView::from_result(&compute_side_by_side_diff(&good, &test, &options)))
+    })
+    .await
 }
 
 #[tauri::command]
-fn stop_run(app: AppHandle, state: State<'_, AppState>) {
-    state.with_session(&app, |s, now| s.stop_run(now));
+async fn diff_report(app: AppHandle, options: DiffOptions) -> Res<String> {
+    on_state(app, move |_, state| {
+        let (good, test) = logs_copy(state);
+        Ok(diff_report_text(&good, &test, &options))
+    })
+    .await
+}
+
+/// The exported report pairs lines on the same normalised keys as the verdict and the side-by-side
+/// view, so it honours the user's diff options.
+fn diff_report_text(good: &str, test: &str, options: &DiffOptions) -> String {
+    format_normalized_diff(good, test, options, GOOD_LABEL, TEST_LABEL)
 }
 
 #[tauri::command]
-fn reevaluate(state: State<'_, AppState>, options: DiffOptions) -> Option<TestResultView> {
-    state.session().reevaluate(&options)
+async fn run_workflow(app: AppHandle, workflow: Workflow, mode: RunMode, options: DiffOptions) -> Res<()> {
+    on_state(app, move |app, state| state.with_session(app, |s, now| s.run_workflow(workflow, mode, options, now))).await
 }
 
 #[tauri::command]
-fn step_diff(state: State<'_, AppState>, step_index: usize, options: DiffOptions) -> Option<DiffView> {
-    state.session().step_diff(step_index, &options)
+async fn stop_run(app: AppHandle) -> Res<()> {
+    on_state(app, |app, state| {
+        state.with_session(app, |s, now| s.stop_run(now));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn report_text(state: State<'_, AppState>) -> Option<String> {
-    state.session().report_text()
+async fn reevaluate(app: AppHandle, options: DiffOptions) -> Res<Option<TestResultView>> {
+    on_state(app, move |_, state| {
+        // Snapshot under the session lock, diff without it (a long log must not stall the poll
+        // thread), then apply under it again. A stale outcome (a run started or finished, or a
+        // later re-evaluation won) is dropped and reported as None, which the UI ignores.
+        let Some(job) = state.session().reevaluate_snapshot() else { return Ok(None) };
+        let outcome = job.with_options(options).compute();
+        let view = outcome.view.clone();
+        Ok(state.session().apply_reevaluation(outcome).then_some(view))
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_recorded(state: State<'_, AppState>, name: String) -> Res<Workflow> {
-    state.session().save_recorded(&name)
+async fn step_diff(app: AppHandle, step_index: usize, options: DiffOptions) -> Res<Option<DiffView>> {
+    on_state(app, move |_, state| {
+        // Copy the step's texts under the lock; diff them after releasing it.
+        let step = state.session().snapshot().last_result.and_then(|r| r.steps.into_iter().nth(step_index));
+        Ok(step.map(|st| DiffView::from_result(&compute_side_by_side_diff(&st.expected_output, &st.actual_output, &options))))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn report_text(app: AppHandle) -> Res<Option<String>> {
+    on_state(app, |_, state| Ok(state.session().report_text())).await
+}
+
+#[tauri::command]
+async fn save_recorded(app: AppHandle, name: String) -> Res<Workflow> {
+    on_state(app, move |_, state| state.session().save_recorded(&name)).await
 }
 
 // ---------------------------------------------------------------- script helpers
@@ -250,28 +392,37 @@ fn dry_state(session: &DryRunSession) -> DryRunState {
 }
 
 #[tauri::command]
-fn dry_run_start(state: State<'_, AppState>, workflow: Workflow) -> Res<DryRunState> {
-    let mut dry = DryRunSession::new(workflow);
-    dry.start().map_err(|e| e.to_string())?;
-    let out = dry_state(&dry);
-    *state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dry);
-    Ok(out)
+async fn dry_run_start(app: AppHandle, workflow: Workflow) -> Res<DryRunState> {
+    on_state(app, move |_, state| {
+        let mut dry = DryRunSession::new(workflow);
+        dry.start().map_err(|e| e.to_string())?;
+        let out = dry_state(&dry);
+        *state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dry);
+        Ok(out)
+    })
+    .await
 }
 
 #[tauri::command]
-fn dry_run_reply(state: State<'_, AppState>, text: String) -> Res<DryRunState> {
-    let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dry = guard.as_mut().ok_or("No dry run in progress.")?;
-    dry.reply(&text);
-    Ok(dry_state(dry))
+async fn dry_run_reply(app: AppHandle, text: String) -> Res<DryRunState> {
+    on_state(app, move |_, state| {
+        let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dry = guard.as_mut().ok_or("No dry run in progress.")?;
+        dry.reply(&text);
+        Ok(dry_state(dry))
+    })
+    .await
 }
 
 #[tauri::command]
-fn dry_run_stop(state: State<'_, AppState>) -> Res<DryRunState> {
-    let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dry = guard.as_mut().ok_or("No dry run in progress.")?;
-    dry.stop();
-    Ok(dry_state(dry))
+async fn dry_run_stop(app: AppHandle) -> Res<DryRunState> {
+    on_state(app, |_, state| {
+        let mut guard = state.dry_run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dry = guard.as_mut().ok_or("No dry run in progress.")?;
+        dry.stop();
+        Ok(dry_state(dry))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------- workflows & files
@@ -441,16 +592,53 @@ fn get_update_settings(state: State<'_, AppState>) -> UpdateSettings {
     state.settings.load()
 }
 
-#[tauri::command]
-fn save_update_settings(state: State<'_, AppState>, mut settings: UpdateSettings) -> Res<()> {
-    settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
-    {
-        let mut guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.as_ref().is_some_and(|c| !c.repo_slug.eq_ignore_ascii_case(&settings.repo_slug)) {
-            *guard = None;
-        }
+/// Ask the user in a native (not webview) dialog; `false` if they decline. Must run off the main thread.
+fn confirm_native(app: &AppHandle, title: &str, message: String, ok_label: &str) -> bool {
+    let mut dialog = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(ok_label.into(), "Cancel".into()));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
     }
-    state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
+    dialog.blocking_show()
+}
+
+fn is_default_repo(slug: &str) -> bool {
+    slug.eq_ignore_ascii_case(DEFAULT_REPO_SLUG)
+}
+
+/// Saves the update settings. Switching updates to another repository than the official one is
+/// confirmed in a native dialog, so script running in the webview cannot redirect updates on its own.
+#[tauri::command]
+async fn save_update_settings(app: AppHandle, mut settings: UpdateSettings) -> Res<()> {
+    settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        // One save at a time: a second save of the same slug then sees it saved and does not ask again.
+        let _serial = state.update_settings_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = state.settings.load().repo_slug;
+        if !settings.repo_slug.eq_ignore_ascii_case(&current) && !is_default_repo(&settings.repo_slug) {
+            let message = format!(
+                "Check for updates in the repository {} instead of the official {DEFAULT_REPO_SLUG}?\n\n\
+                 Install & Restart runs whatever program that repository publishes. Only continue if you trust its owner.",
+                settings.repo_slug
+            );
+            if !confirm_native(&app, "Change Update Repository", message, "Use This Repository") {
+                return Err("Repository change cancelled.".into());
+            }
+        }
+        {
+            let mut guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|c| !c.repo_slug.eq_ignore_ascii_case(&settings.repo_slug)) {
+                *guard = None;
+            }
+        }
+        state.settings.save(&settings).map_err(|e| format!("Could not save settings: {e}"))
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
@@ -470,24 +658,21 @@ async fn check_updates(state: State<'_, AppState>) -> Res<UpdateCheckResult> {
 
 /// The asset `tag_name`/`asset_name` of the last `check_updates` result, validated: a download URL inside the
 /// checked repository and a plain `.exe`/`.zip` file name. Nothing the webview sends is trusted beyond the identifiers.
-fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<ReleaseAsset> {
+/// Also returns the checked repository's slug and the release's version (its tag when it has none).
+fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<(ReleaseAsset, String, String)> {
     const NEED_CHECK: &str = "Check for updates first.";
     let guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let check = guard.as_ref().ok_or(NEED_CHECK)?;
-    let mut asset = check
-        .available_releases
-        .iter()
-        .find(|r| r.tag_name == tag_name)
-        .and_then(|r| r.assets.iter().find(|a| a.name == asset_name))
-        .cloned()
-        .ok_or(NEED_CHECK)?;
+    let release = check.available_releases.iter().find(|r| r.tag_name == tag_name).ok_or(NEED_CHECK)?;
+    let mut asset = release.assets.iter().find(|a| a.name == asset_name).cloned().ok_or(NEED_CHECK)?;
+    let version = if release.version.is_empty() { release.tag_name.clone() } else { release.version.clone() };
     validate_release_download_url(&asset.download_url, &check.repo_slug).map_err(|e| e.to_string())?;
     asset.name = asset.name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
     let lower = asset.name.to_ascii_lowercase();
     if !(lower.ends_with(".exe") || lower.ends_with(".zip")) {
         return Err("Only .exe and .zip release assets can be downloaded.".into());
     }
-    Ok(asset)
+    Ok((asset, check.repo_slug.clone(), version))
 }
 
 #[derive(Serialize, Clone)]
@@ -509,17 +694,17 @@ fn download_with_progress(app: &AppHandle, cancel: &std::sync::atomic::AtomicBoo
     download_release_asset(&UreqTransport, asset, dest, &mut progress, cancel, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())
 }
 
-struct UpdateGuard<'a>(&'a AtomicBool);
+struct BusyGuard<'a>(&'a AtomicBool);
 
-impl<'a> UpdateGuard<'a> {
-    fn acquire(flag: &'a AtomicBool) -> Res<Self> {
+impl<'a> BusyGuard<'a> {
+    fn acquire(flag: &'a AtomicBool, err: &str) -> Res<Self> {
         flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| Self(flag))
-            .map_err(|_| "An update download or installation is already in progress.".to_string())
+            .map_err(|_| err.to_string())
     }
 }
 
-impl Drop for UpdateGuard<'_> {
+impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
@@ -530,8 +715,8 @@ impl Drop for UpdateGuard<'_> {
 async fn download_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<Option<String>> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        let _guard = BusyGuard::acquire(&state.update_busy, "An update download or installation is already in progress.")?;
+        let (asset, _, _) = cached_asset(&state, &tag_name, &asset_name)?;
         let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
         if let Some(window) = app.get_webview_window("main") {
             dialog = dialog.set_parent(&window);
@@ -544,6 +729,12 @@ async fn download_release(app: AppHandle, tag_name: String, asset_name: String) 
     .await
 }
 
+/// Download a release asset of the last check and replace the running app with it, then exit.
+///
+/// Only the app's own `COMBoardDiff.exe` (directly or inside a .zip) is installed, after a native
+/// confirmation naming the repository, release and asset. The download is staged, and the swap script
+/// written, next to the installed exe: a folder this process has just proved it can write, and which is
+/// protected when the app is installed for all users, so nothing less privileged can swap them.
 #[tauri::command]
 async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -> Res<()> {
     if cfg!(debug_assertions) {
@@ -552,27 +743,66 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<AppState>();
-        let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let asset = cached_asset(&state, &tag_name, &asset_name)?;
+        let _guard = BusyGuard::acquire(&state.update_busy, "An update download or installation is already in progress.")?;
+        let (asset, repo_slug, version) = cached_asset(&state, &tag_name, &asset_name)?;
         if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
             return Err("This release has no checksum; use Download… and install manually.".into());
         }
+        check_installable_asset_name(&asset.name).map_err(|e| e.to_string())?;
         let target = std::env::current_exe().map_err(|e| format!("Could not locate the running app: {e}"))?;
-        if let Some(dir) = target.parent().filter(|d| !can_write_directory(d)) {
-            return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", dir.display()));
+        let target_dir = target.parent().ok_or("Could not locate the running app's folder.")?.to_path_buf();
+        if !can_write_directory(&target_dir) {
+            return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", target_dir.display()));
+        }
+        let message = install_confirm_message(&repo_slug, &tag_name, &version, &asset, APP_VERSION);
+        if !confirm_native(&handle, "Install & Restart", message, "Install & Restart") {
+            return Err("Install cancelled.".into());
         }
         let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem);
-        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), None).map_err(|e| e.to_string())?;
-        let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
-        let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-        let source = if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string())? } else { downloaded };
-        state.with_session(&handle, |s, now| s.disconnect(now));
-        launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())?;
-        Ok(())
+        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), Some(&target_dir)).map_err(|e| e.to_string())?;
+        let staged = (|| {
+            let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
+            let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+            if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string()) } else { Ok(downloaded) }
+        })();
+        let launched = staged.and_then(|source| {
+            state.with_session(&handle, |s, now| s.disconnect(now));
+            launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())
+        });
+        if launched.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        launched.map(|_| ())
     })
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// The text of the one Install & Restart confirmation: repository, release and asset, with a warning
+/// for a repository other than the official one and for a release older than the running `current`.
+fn install_confirm_message(repo_slug: &str, tag_name: &str, version: &str, asset: &ReleaseAsset, current: &str) -> String {
+    let mut warnings = Vec::new();
+    if !is_default_repo(repo_slug) {
+        warnings.push(format!(
+            "WARNING: this release comes from {repo_slug}, not the official repository {DEFAULT_REPO_SLUG}. \
+             Only continue if you trust whoever publishes releases there: the downloaded program runs with your permissions."
+        ));
+    }
+    if compare_versions(version, current) == Some(-1) {
+        warnings.push(format!(
+            "WARNING: this is a DOWNGRADE. {tag_name} is older than the installed v{current}, \
+             so fixes made since then (including security fixes) will be removed."
+        ));
+    }
+    let size = if asset.size > 0 { format!(", {:.1} MB", asset.size as f64 / (1024.0 * 1024.0)) } else { String::new() };
+    let mut message: String = warnings.iter().map(|w| format!("{w}\n\n")).collect();
+    message.push_str(&format!(
+        "Download {tag_name} ({}{size}) from github.com/{repo_slug}, replace the installed program and restart it?\n\n\
+         The application will close while it updates.",
+        asset.name
+    ));
+    message
 }
 
 /// Whether this is a packaged release build (the only one that can replace itself).
@@ -607,4 +837,63 @@ fn read_clipboard(app: AppHandle) -> String {
 fn write_clipboard(app: AppHandle, text: String) -> Res<()> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     app.clipboard().write_text(text).map_err(|e| format!("Could not copy to the clipboard: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(name: &str) -> ReleaseAsset {
+        ReleaseAsset { name: name.into(), download_url: String::new(), size: 3 * 1024 * 1024, content_type: String::new(), digest: String::new() }
+    }
+
+    #[test]
+    fn diff_report_honours_the_diff_options() {
+        let opts = DiffOptions { ignore_whitespace: true, ignore_case: true, ..DiffOptions::default() };
+        let report = diff_report_text("  Lead\ntrail  \n", "lead\nTRAIL\n", &opts);
+        assert!(report.contains("hunks=0"), "{report}");
+        assert!(!report.contains("@@"), "lines the options treat as equal must not be listed as changes:\n{report}");
+        let report = diff_report_text("lead\n", "LEAD\n", &DiffOptions::default());
+        assert!(report.contains("@@") && report.contains("-lead") && report.contains("+LEAD"), "{report}");
+    }
+
+    #[test]
+    fn install_confirm_names_repository_release_and_asset() {
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.starts_with("Download v9.0.0 (COMBoardDiff.exe, 3.0 MB) from github.com/max071985/com-helper,"), "{m}");
+        assert!(!m.contains("WARNING"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_warns_about_another_repository() {
+        let m = install_confirm_message("someone/fork", "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.starts_with("WARNING: this release comes from someone/fork, not the official repository max071985/com-helper."), "{m}");
+        assert!(m.contains("from github.com/someone/fork,"), "{m}");
+        assert!(!m.contains("DOWNGRADE"), "{m}");
+        // The official repository in another case is still the official one (GitHub slugs ignore case).
+        let m = install_confirm_message("Max071985/COM-Helper", "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(!m.contains("WARNING"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_warns_about_a_downgrade_only_for_an_older_release() {
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v0.2.0", "0.2.0", &asset("COMBoardDiff.zip"), "0.2.2");
+        assert!(m.starts_with("WARNING: this is a DOWNGRADE. v0.2.0 is older than the installed v0.2.2,"), "{m}");
+        for newer_or_same in ["0.2.2", "0.2.3", "1.0.0", "not-a-version"] {
+            let m = install_confirm_message(DEFAULT_REPO_SLUG, "vX", newer_or_same, &asset("COMBoardDiff.exe"), "0.2.2");
+            assert!(!m.contains("DOWNGRADE"), "{newer_or_same}: {m}");
+        }
+        // A pre-release of the installed version is older than it.
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v0.2.2-rc1", "0.2.2-rc1", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.contains("DOWNGRADE"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_lists_both_warnings() {
+        let m = install_confirm_message("someone/fork", "v0.1.0", "0.1.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        let fork = m.find("not the official repository").expect("fork warning");
+        let down = m.find("DOWNGRADE").expect("downgrade warning");
+        let ask = m.find("Download v0.1.0").expect("question");
+        assert!(fork < down && down < ask, "{m}");
+    }
 }

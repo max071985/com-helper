@@ -1,5 +1,7 @@
 <script lang="ts">
   import { untrack, tick } from "svelte";
+  import { LINE_ENDINGS } from "../../lib/api";
+  import { help } from "../../lib/help-tooltip.svelte";
   import { app, isCommand, RECORDED_KEY } from "../../lib/state.svelte";
   import StepInspector from "./StepInspector.svelte";
 
@@ -148,16 +150,26 @@
       {#if app.dirty}<span class="unsaved">● Unsaved changes</span>{/if}
     </div>
     <div class="meta">
-      <label for="wfn" class="muted">Name</label>
-      <input id="wfn" type="text" bind:value={app.wfName} bind:this={nameEl} oninput={() => (app.dirty = true)} class="name" />
-      <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description" />
-      <button class:primary={app.dirty} onclick={() => app.saveCurrent()} disabled={!app.inTauri || app.busy}>Save</button>
-      <button onclick={() => app.openScriptEditor()} disabled={!app.inTauri}>Script Editor…</button>
-      <button onclick={() => app.exportWorkflow()} disabled={!app.hasSteps}>Export…</button>
+      <label for="wfn" class="muted" use:help={"wfName"}>Name</label>
+      <input id="wfn" type="text" bind:value={app.wfName} bind:this={nameEl} oninput={() => (app.dirty = true)} class="name"
+        disabled={disabledEdit} use:help={"wfName"} />
+      <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description"
+        disabled={disabledEdit} use:help={"wfDesc"} />
+      <select value={app.wfLineEnding} onchange={(e) => app.setWorkflowLineEnding(e.currentTarget.value)} disabled={disabledEdit}
+        aria-label="Line ending" use:help={"wfLineEnding"}>
+        {#each LINE_ENDINGS as l (l.value)}<option value={l.value}>{l.label}</option>{/each}
+      </select>
+      <button class:primary={app.dirty} onclick={() => app.saveCurrent()} disabled={!app.inTauri || app.busy}
+        use:help={{ id: "wfSave", disabledReason: app.busy ? "A run is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}>Save</button>
+      <button onclick={() => app.openScriptEditor()} disabled={!app.inTauri}
+        use:help={{ id: "wfScriptEditor", disabledReason: !app.inTauri ? "Available in the desktop app" : undefined }}>Script Editor…</button>
+      <button onclick={() => app.exportWorkflow()} disabled={!app.hasSteps}
+        use:help={{ id: "wfExport", disabledReason: !app.hasSteps ? "Add at least one step first" : undefined }}>Export…</button>
       {#if app.isNewDraft}
         <button class="far" onclick={() => app.closePanel()}>Cancel</button>
       {:else}
-        <button class="far danger" onclick={() => app.deleteCurrent()} disabled={!app.editingId || app.busy}>Delete…</button>
+        <button class="far danger" onclick={() => app.deleteCurrent()} disabled={!app.editingId || app.busy}
+          use:help={{ id: "wfDelete", disabledReason: app.busy ? "A run is in progress" : !app.editingId ? "Save the workflow first before deleting" : undefined }}>Delete…</button>
       {/if}
     </div>
 
@@ -185,10 +197,10 @@
           <button class="ghost tiny" aria-label="Stop editing step" title="Stop editing" onclick={exitEdit}>✕</button></span>
       {/if}
       <input type="text" class="mono grow" bind:value={cmd} oninput={() => (typed = true)} placeholder="Command or single @directive line"
-        aria-label="Step" onkeydown={onEntryEnter} disabled={disabledEdit} />
-      <label class="muted" for="stw">Wait (ms)</label>
-      <input id="stw" type="text" class="w" bind:value={wait} oninput={() => (typed = true)} inputmode="numeric" disabled={disabledEdit} />
-      <input type="text" class="note" bind:value={note} oninput={() => (typed = true)} placeholder="Note" aria-label="Note" disabled={disabledEdit} />
+        aria-label="Step" onkeydown={onEntryEnter} disabled={disabledEdit} use:help={"wfStepCmd"} />
+      <label class="muted" for="stw" use:help={"wfStepWait"}>Wait (ms)</label>
+      <input id="stw" type="text" class="w" bind:value={wait} oninput={() => (typed = true)} inputmode="numeric" disabled={disabledEdit} use:help={"wfStepWait"} />
+      <input type="text" class="note" bind:value={note} oninput={() => (typed = true)} placeholder="Note" aria-label="Note" disabled={disabledEdit} use:help={"wfStepNote"} />
       <button class:primary={editIdx === null} onclick={add} disabled={disabledEdit}>{editIdx !== null ? "+ Add as new" : "+ Add"}</button>
       <button class:primary={editIdx !== null} onclick={update} disabled={disabledEdit || editIdx === null}>Update</button>
       <button onclick={() => app.removeStep()} disabled={disabledEdit || app.selectedStep === null}>Remove</button>
@@ -200,7 +212,7 @@
 
   <div class="right">
     <div class="rh">
-      <strong>Step inspector</strong>
+      <strong use:help={{ id: "stepInspector", label: true }}>Step inspector</strong>
       <button class="rec close" aria-label="Close workflow editor"
         title={app.isNewDraft ? "Discard this new workflow (Esc)" : "Close the workflow editor (Esc)"} onclick={() => app.closePanel()}>✕</button>
     </div>

@@ -36,51 +36,95 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// A double-quoted string that `unquote_text` reads back exactly. Besides `\"`, every
+/// line break is written as `\u{hex}` so the text stays on one script line, and so is a
+/// backslash that would otherwise start `\u{`. Other backslashes stay as they are.
 fn quote_text(text: &str) -> String {
-    format!("\"{}\"", text.replace('"', "\\\""))
+    let mut out = String::from('"');
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' if chars.peek() == Some(&'u') && chars.clone().nth(1) == Some('{') => out.push_str("\\u{5c}"),
+            c if pytext::is_line_break(c) => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
-/// Strip one pair of surrounding quotes (with `\"` escapes) if the text is one quoted string.
+/// The body of a quoted string with its escapes decoded, or None if it contains an
+/// unescaped quote. The escapes are `\<quote>` and `\u{hex}` (1-6 hex digits naming a
+/// character); every other backslash is literal.
+fn decode_quoted(inner: &[char], q: char) -> Option<String> {
+    let mut out = String::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        let c = inner[i];
+        if c == q {
+            return None;
+        }
+        if c == '\\' {
+            if inner.get(i + 1) == Some(&q) {
+                out.push(q);
+                i += 2;
+                continue;
+            }
+            if inner.get(i + 1) == Some(&'u') && inner.get(i + 2) == Some(&'{') {
+                let digits: String = inner[i + 3..].iter().take_while(|d| d.is_ascii_hexdigit()).take(6).collect();
+                let close = i + 3 + digits.len();
+                let decoded = (!digits.is_empty() && inner.get(close) == Some(&'}'))
+                    .then(|| u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32))
+                    .flatten();
+                if let Some(d) = decoded {
+                    out.push(d);
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// Strip one pair of surrounding quotes (decoding the escapes `quote_text` writes)
+/// if the text is one quoted string.
 pub fn unquote_text(text: &str) -> String {
     let t = pytext::strip(text);
     let chars: Vec<char> = t.chars().collect();
     if chars.len() >= 2 && (chars[0] == '"' || chars[0] == '\'') && chars[chars.len() - 1] == chars[0] {
-        let q = chars[0];
-        let inner = &chars[1..chars.len() - 1];
-        let mut i = 0;
-        let mut ok = true;
-        while i < inner.len() {
-            if inner[i] == '\\' && i + 1 < inner.len() && inner[i + 1] == q {
-                i += 2;
-            } else if inner[i] == q {
-                ok = false;
-                break;
-            } else {
-                i += 1;
-            }
-        }
-        if ok {
-            let inner: String = inner.iter().collect();
-            return inner.replace(&format!("\\{q}"), &q.to_string());
+        if let Some(inner) = decode_quoted(&chars[1..chars.len() - 1], chars[0]) {
+            return inner;
         }
     }
     t.to_string()
 }
 
+/// Text written raw into a script line (conditions, numbers) with every line break
+/// turned into a space, so it can never spill onto a second line. `compile_program`
+/// rejects conditions with line breaks, so a workflow that needs this never runs.
+fn one_line(text: &str) -> String {
+    text.chars().map(|c| if pytext::is_line_break(c) { ' ' } else { c }).collect()
+}
+
 /// Quote a `@log`/`@fail` message only when needed to round-trip it exactly.
 fn message_text(text: &str) -> String {
     let starts_quoted = text.starts_with('"') || text.starts_with('\'');
-    if text != pytext::strip(text) || (starts_quoted && unquote_text(text) != text) {
+    if text != pytext::strip(text) || text.contains(pytext::is_line_break) || (starts_quoted && unquote_text(text) != text) {
         quote_text(text)
     } else {
         text.to_string()
     }
 }
 
-fn ctrl_letter(command: &str) -> Option<char> {
+/// The letter of `@ctrl <letter>` for a one-character control command.
+pub(super) fn ctrl_letter(command: &str) -> Option<char> {
     let mut it = command.chars();
     match (it.next(), it.next()) {
-        (Some(c), None) if (1..=31).contains(&(c as u32)) => char::from_u32(c as u32 + 64).map(|l| l.to_ascii_lowercase()),
+        (Some(c), None) if (0..=31).contains(&(c as u32)) => char::from_u32(c as u32 + 64).map(|l| l.to_ascii_lowercase()),
         _ => None,
     }
 }
@@ -92,7 +136,7 @@ fn command_needs_send(command: &str) -> bool {
     if command.starts_with('@') || command.starts_with('#') {
         return true;
     }
-    command.chars().any(|c| (c as u32) < 32 && c != '\t')
+    command.chars().any(|c| ((c as u32) < 32 && c != '\t') || pytext::is_line_break(c))
 }
 
 /// One-line script form of a step (the command, or the `@directive`).
@@ -111,7 +155,7 @@ pub fn step_display_text(step: &WorkflowStep) -> String {
     match step.kind.as_str() {
         "else" | "end" | "break" | "stop" => format!("@{}", step.kind),
         "log" | "fail" => pytext::rstrip(&format!("@{} {}", step.kind, message_text(&step.arg))).to_string(),
-        _ => pytext::rstrip(&format!("@{} {}", step.kind, step.arg)).to_string(),
+        _ => pytext::rstrip(&format!("@{} {}", step.kind, one_line(&step.arg))).to_string(),
     }
 }
 
@@ -191,6 +235,10 @@ pub struct Program {
 }
 
 fn parse_cond(text: &str, idx: usize, what: &str) -> Result<Condition, ScriptError> {
+    if text.contains(pytext::is_line_break) {
+        // A script line cannot hold one, so such a step could not be shown or edited as a script.
+        return Err(ScriptError::at_step(format!("{what}: a condition cannot contain a line break."), idx));
+    }
     parse_condition(text).map_err(|e| ScriptError::at_step(format!("{what}: {e}"), idx))
 }
 
@@ -233,6 +281,12 @@ pub fn compile_program(steps: &[WorkflowStep]) -> Result<Program, ScriptError> {
                 }
                 if !ON_TIMEOUT_MODES.contains(&step.on_timeout.as_str()) {
                     return Err(ScriptError::at_step(format!("@on_timeout must be one of: {}.", ON_TIMEOUT_MODES.join(", ")), idx));
+                }
+                // Same cap as the script parser, for steps that were not parsed from a script.
+                for (what, ms) in [("wait", step.wait_ms), ("idle", step.idle_ms), ("timeout", step.timeout_ms)] {
+                    if ms > MAX_DURATION_MS {
+                        return Err(ScriptError::at_step(format!("{what} duration is too large (max 24 hours)."), idx));
+                    }
                 }
             }
             "if" => {
@@ -760,7 +814,8 @@ pub fn format_script_text(steps: &[WorkflowStep], default_wait_ms: i64) -> Strin
         }
         let indent = "  ".repeat(depth);
         if !step.note.is_empty() {
-            for part in step.note.split("; ") {
+            // Every line break starts a new comment line, so a note never becomes a command.
+            for part in step.note.split(pytext::is_line_break).filter(|l| !l.is_empty()).flat_map(|l| l.split("; ")) {
                 lines.push(format!("{indent}# {part}"));
             }
         }
@@ -768,7 +823,7 @@ pub fn format_script_text(steps: &[WorkflowStep], default_wait_ms: i64) -> Strin
         if step.is_command() {
             if step.uses_smart_wait() {
                 if !step.until.is_empty() {
-                    lines.push(format!("{indent}@until {}", step.until));
+                    lines.push(format!("{indent}@until {}", one_line(&step.until)));
                 }
                 if step.idle_ms != 0 {
                     lines.push(format!("{indent}@idle {}", step.idle_ms));
@@ -783,7 +838,7 @@ pub fn format_script_text(steps: &[WorkflowStep], default_wait_ms: i64) -> Strin
                 lines.push(format!("{indent}@wait {}", step.wait_ms));
             }
             for exp in &step.expects {
-                lines.push(format!("{indent}@expect {exp}"));
+                lines.push(format!("{indent}@expect {}", one_line(exp)));
             }
             if !step.compare {
                 lines.push(format!("{indent}@nocompare"));
@@ -812,11 +867,21 @@ pub fn step_depths(steps: &[WorkflowStep]) -> Vec<usize> {
     depths
 }
 
+/// What the script text of a step says about it: everything but the baseline, and of the
+/// line ending only whether the command is sent with none at all. The script shows that
+/// (`@ctrl c`), and a plain command line never means it, so a step that would silently be sent
+/// without Enter does not match a script that shows it as a plain command. This is the one
+/// deliberate gap in the `format_script_text` round trip: a plain (non-control) command pinned
+/// to `line_ending: ""` (left by older recordings) has no script form, so
+/// `script_matches_steps(&format_script_text(steps, ..), steps)` is false for it.
 fn signature(step: &WorkflowStep) -> Value {
     let mut v = step.to_value();
     if let Some(m) = v.as_object_mut() {
         for key in ["expected_output", "has_baseline", "line_ending"] {
             m.shift_remove(key);
+        }
+        if step.line_ending.as_deref() == Some("") {
+            m.insert("no_line_ending".into(), Value::Bool(true));
         }
     }
     v
@@ -825,9 +890,14 @@ fn signature(step: &WorkflowStep) -> Value {
 /// True if `script_text` parses to exactly `steps` (ignoring baselines).
 pub fn script_matches_steps(script_text: &str, steps: &[WorkflowStep]) -> bool {
     match parse_script(script_text) {
-        Ok(parsed) => parsed.len() == steps.len() && parsed.iter().zip(steps).all(|(a, b)| signature(a) == signature(b)),
+        Ok(parsed) => same_steps_ignoring_baselines(&parsed, steps),
         Err(_) => false,
     }
+}
+
+/// True if both step lists are the same script, ignoring baselines (as [`script_matches_steps`]).
+pub fn same_steps_ignoring_baselines(a: &[WorkflowStep], b: &[WorkflowStep]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| signature(x) == signature(y))
 }
 
 /// Copy expected outputs from old steps onto edited steps whose command is unchanged.
@@ -854,7 +924,9 @@ pub fn carry_over_baselines(old_steps: &[WorkflowStep], new_steps: &mut [Workflo
             let new = &mut new_steps[new_idx[nj]];
             new.expected_output = old.expected_output.clone();
             new.has_baseline = old.has_baseline;
-            if new.line_ending.is_none() {
+            // A step the script shows as a plain command must not inherit "send no line
+            // ending" (an edited `@ctrl` step, or one pinned that way): `@ctrl` sets it itself.
+            if new.line_ending.is_none() && old.line_ending.as_deref() != Some("") {
                 new.line_ending = old.line_ending.clone();
             }
         }

@@ -268,6 +268,6 @@ fn read_json_rejects_oversized_files() {
     let f = std::fs::File::create(&path).unwrap();
     f.set_len(comboard_core::workflow::store::MAX_JSON_FILE_BYTES + 1).unwrap();
     let err = WorkflowStore::import_workflow(&path).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
     let _ = std::fs::remove_dir_all(dir);
 }

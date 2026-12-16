@@ -2,6 +2,12 @@
 //!
 //! [`DemoPorts`] offers a port named `DEMO` that runs an in-memory board on its own
 //! thread; every other port name is delegated to [`SystemPorts`].
+//!
+//! By default the board's readings (voltage, temperature, `stream` samples, boot-log
+//! timestamps) are random and its uptime follows the wall clock, so a Baseline and a Test run
+//! show realistic differences. Set `COMBOARD_DEMO_SEED=<u64>` for a reproducible board: every
+//! connection then replays the same sequence of readings and the uptime advances by one
+//! second per command instead of with real time.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -13,6 +19,21 @@ use crate::serial::{PortHalves, PortInfo, PortOpener, SerialConfig, SystemPorts}
 
 /// Name of the simulated port.
 pub const DEMO_PORT: &str = "DEMO";
+/// Environment variable that makes the simulated board deterministic (see the module docs).
+pub const DEMO_SEED_ENV: &str = "COMBOARD_DEMO_SEED";
+
+/// The seed from [`DEMO_SEED_ENV`], if it is set to a valid `u64`.
+fn seed_from_env() -> Option<u64> {
+    std::env::var(DEMO_SEED_ENV).ok().and_then(|v| v.trim().parse().ok())
+}
+
+/// SplitMix64 of `seed`: spreads nearby seeds apart and never yields 0 (which would stall xorshift).
+fn mix_seed(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)).max(1)
+}
 
 /// The simulated port as shown in the port list.
 pub fn demo_port_info() -> PortInfo {
@@ -29,9 +50,11 @@ impl PortOpener for DemoPorts {
         }
         let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
         let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+        // Read per connection, so each reconnect replays the seeded sequence from the start.
+        let seed = seed_from_env();
         thread::Builder::new()
             .name("DemoBoard".into())
-            .spawn(move || Board::new(out_tx).run(&in_rx))
+            .spawn(move || Board::new(out_tx, seed).run(&in_rx))
             .map_err(|e| e.to_string())?;
         Ok(PortHalves { reader: Box::new(DemoReader { rx: out_rx, left: VecDeque::new() }), writer: Box::new(DemoWriter(in_tx)) })
     }
@@ -81,6 +104,10 @@ struct Board {
     out: Sender<Vec<u8>>,
     started: Instant,
     rng: u64,
+    /// Seeded: uptime comes from `commands` rather than from `started`.
+    seeded: bool,
+    /// Command lines handled so far.
+    commands: u64,
     line: Vec<u8>,
     last_was_cr: bool,
     queue: VecDeque<(Instant, String)>,
@@ -88,10 +115,24 @@ struct Board {
 }
 
 impl Board {
-    fn new(out: Sender<Vec<u8>>) -> Self {
-        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+    /// A board seeded with `seed`, or from the wall clock (random readings) without one.
+    fn new(out: Sender<Vec<u8>>, seed: Option<u64>) -> Self {
+        let rng = match seed {
+            Some(seed) => mix_seed(seed),
+            None => SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1,
+        };
         let now = Instant::now();
-        Self { out, started: now, rng: seed, line: Vec::new(), last_was_cr: false, queue: VecDeque::new(), busy_until: now }
+        Self {
+            out,
+            started: now,
+            rng,
+            seeded: seed.is_some(),
+            commands: 0,
+            line: Vec::new(),
+            last_was_cr: false,
+            queue: VecDeque::new(),
+            busy_until: now,
+        }
     }
 
     fn rand(&mut self, below: u64) -> u64 {
@@ -158,7 +199,7 @@ impl Board {
     }
 
     fn uptime_secs(&self) -> u64 {
-        4000 + self.started.elapsed().as_secs()
+        if self.seeded { 4000 + self.commands } else { 4000 + self.started.elapsed().as_secs() }
     }
 
     fn banner(&mut self, reboot: bool) -> String {
@@ -177,6 +218,7 @@ impl Board {
     }
 
     fn command(&mut self, line: &str) -> Vec<Timed> {
+        self.commands += 1;
         let ms = Duration::from_millis;
         let one = |text: String| vec![(ms(40), format!("{text}\r\n{PROMPT}"))];
         match line {
@@ -221,5 +263,29 @@ impl Board {
             }
             other => one(format!("ERR unknown command '{other}'")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replies(seed: Option<u64>) -> Vec<String> {
+        let (tx, _rx) = mpsc::channel();
+        let mut board = Board::new(tx, seed);
+        let mut out = vec![board.banner(false)];
+        for cmd in ["status", "temp", "stream", "uptime", "reboot", "status"] {
+            out.extend(board.command(cmd).into_iter().map(|(at, text)| format!("{at:?} {text}")));
+        }
+        out
+    }
+
+    #[test]
+    fn seeded_board_replays_the_same_output() {
+        assert_eq!(replies(Some(7)), replies(Some(7)));
+        assert_ne!(replies(Some(7)), replies(Some(8)));
+        assert_eq!(replies(Some(0)), replies(Some(0)), "seed 0 must not stall the generator");
+        let uptime = replies(Some(7)).into_iter().find(|r| r.contains("up 0d")).unwrap();
+        assert!(uptime.contains("up 0d 01:06:44"), "{uptime}");
     }
 }

@@ -5,7 +5,7 @@
  */
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
-  api, on, EVENTS, inTauri, DEFAULT_DIFF_OPTIONS, LINE_ENDINGS,
+  api, AUTO_BAUD, on, EVENTS, inTauri, DEFAULT_DIFF_OPTIONS, LINE_ENDINGS,
   type CaptureEvent, type ConnectionEvent, type DiffOptions, type DiffView, type LogEvent,
   type PortInfo, type RecordedInfo, type RunComplete, type RunEvent, type RunMode, type RunState,
   type SerialConfig, type SessionSnapshot, type Slot, type StatusInfo, type StatusTone,
@@ -23,8 +23,26 @@ export interface Pill { text: string; tone: PillTone }
 
 export const isCommand = (s: WorkflowStep): boolean => (s.kind ?? "command") === "command";
 
+/** An `@ctrl x` step: one control character sent with no line ending (script.rs step_display_text). */
+export const isCtrlStep = (s: WorkflowStep): boolean =>
+  isCommand(s) && s.line_ending === "" && s.command.length === 1 && s.command.charCodeAt(0) < 32;
+
 export function hasBaseline(wf: Workflow): boolean {
   return wf.baseline_captured || wf.known_good_log !== "" || wf.steps.some((s) => s.expected_output !== "");
+}
+
+const STEP_FIELDS: (keyof WorkflowStep)[] = [
+  "command", "wait_ms", "expected_output", "line_ending", "note", "kind", "arg", "until", "idle_ms",
+  "timeout_ms", "on_timeout", "compare", "has_baseline",
+];
+
+/** Field-by-field step equality (key order differs between stored and edited steps). */
+export function sameSteps(a: WorkflowStep[], b: WorkflowStep[]): boolean {
+  return a.length === b.length && a.every((x, i) => {
+    const y = b[i];
+    return STEP_FIELDS.every((k) => x[k] === y[k]) &&
+      (x.expects ?? []).length === (y.expects ?? []).length && (x.expects ?? []).every((e, j) => e === y.expects![j]);
+  });
 }
 
 function errText(e: unknown): string {
@@ -52,13 +70,15 @@ class AppState {
 
   // ---- appearance
   theme = $state<"light" | "dark">("light");
-  themeSetting: "light" | "dark" | "system" = "system";
+  themeSetting = $state<"light" | "dark" | "system">("system");
 
   // ---- connection
   connected = $state(false);
+  detecting = $state(false);
   ports = $state.raw<PortInfo[]>([]);
   portSel = $state("");
   baud = $state("115200");
+  private lastNumericBaud = 115200;
   bytesize = $state("8");
   parity = $state<SerialConfig["parity"]>("None");
   stopbits = $state<SerialConfig["stopbits"]>("1");
@@ -108,6 +128,22 @@ class AppState {
   wfStatus = $state<Pill>({ text: "No workflow selected", tone: "neutral" });
   lastResult = $state.raw<TestResultView | null>(null);
   lastTrace = $state.raw<string[]>([]);
+  /** Name of the workflow `lastTrace` belongs to (the editor may show another one by now). */
+  lastTraceName = $state("");
+  /** The workflow's own line ending (the ConnectionBar one only seeds new and recorded workflows). */
+  wfLineEnding = $state("\r\n");
+  /** True from a Run click until the backend reports the run (blocks a second start). */
+  starting = $state(false);
+  /** The editor state a run was started from; its completion is only applied to that. */
+  private runOwner: { key: string | null; editingId: string | null; draft: boolean; name: string; eol: string } | null = null;
+  /** Set by RunComplete until the next run is launched: a Run event arriving in between is stale and ignored. */
+  private runClosed = false;
+  /** Full log of a baseline run of an unsaved workflow (draft or recorded session) and the steps it was captured with. */
+  private transientBaseline: { steps: WorkflowStep[]; log: string; eol: string } | null = null;
+  /** Bumped whenever a capture finishes with a new recording. */
+  private recordingSeq = 0;
+  /** The recordingSeq of the recording last loaded into the editor (RECORDED_KEY). */
+  private editorRecordingSeq = -1;
   private stepsSeq = 0;
   private lastWorkflowId: string | undefined;
 
@@ -115,6 +151,8 @@ class AppState {
   updateSettings = $state.raw<UpdateSettings | null>(null);
   updateResult = $state.raw<UpdateCheckResult | null>(null);
   updatesOpen = $state(false);
+  helpOpen = $state(false);
+  hoverHelp = $state(true);
   traceOpen = $state(false);
   editorOpen = $state(false);
   editorScript = $state("");
@@ -129,15 +167,16 @@ class AppState {
   dirty = $state(false);
 
   // ================================================================ derived
+  get isAutoBaud(): boolean { return this.baud.trim().toLowerCase() === AUTO_BAUD.toLowerCase(); }
   get bothLogs(): boolean { return this.logs.good.count > 0 && this.logs.test.count > 0; }
-  get busy(): boolean { return this.run !== null; }
+  get busy(): boolean { return this.run !== null || this.starting; }
   get showAligned(): boolean {
     return this.diff !== null && this.diffFresh && this.capture === null && this.run === null && this.bothLogs;
   }
   get updateAvailable(): boolean { return this.updateResult?.update_available ?? false; }
   get isNewDraft(): boolean { return this.draft; }
   get hasSteps(): boolean { return this.editSteps.length > 0; }
-  get canRun(): boolean { return this.connected && !this.run && this.capture === null && this.hasSteps; }
+  get canRun(): boolean { return this.connected && !this.run && !this.starting && this.capture === null && this.hasSteps; }
   cliEnabled(slot: Slot): boolean {
     const other: Slot = slot === "good" ? "test" : "good";
     return this.connected && !this.run && this.capture !== other;
@@ -245,12 +284,14 @@ class AppState {
     this.run = s.run;
     this.lastResult = s.last_result;
     this.lastTrace = s.last_trace;
+    this.lastTraceName = s.last_result?.workflow_name ?? "";
     this.history = { good: [...s.history.good], test: [...s.history.test] };
   }
 
   private applyConfig(c: SerialConfig): void {
     this.portSel = c.port;
     this.baud = String(c.baudrate);
+    this.lastNumericBaud = c.baudrate;
     this.bytesize = String(c.bytesize);
     this.parity = c.parity;
     this.stopbits = c.stopbits;
@@ -263,12 +304,16 @@ class AppState {
     if (ui.serial) {
       const s = ui.serial;
       if (s.port) this.portSel = s.port;
-      if (s.baudrate) this.baud = String(s.baudrate);
+      if (s.baudrate) {
+        this.baud = String(s.baudrate);
+        this.lastNumericBaud = s.baudrate;
+      }
       if (s.bytesize) this.bytesize = String(s.bytesize);
       if (s.parity) this.parity = s.parity;
       if (s.stopbits) this.stopbits = s.stopbits;
       this.flow = s.rtscts ? "RTS/CTS" : s.xonxoff ? "XON/XOFF" : "None";
     }
+    if (ui.auto_baud === true) this.baud = AUTO_BAUD;
     if (typeof ui.line_ending === "string" && LINE_ENDINGS.some((l) => l.value === ui.line_ending)) {
       this.lineEnding = ui.line_ending;
     }
@@ -281,6 +326,7 @@ class AppState {
       };
     }
     if (typeof ui.workflow_panel_open === "boolean") this.panelOpen = ui.workflow_panel_open;
+    if (typeof ui.hover_help === "boolean") this.hoverHelp = ui.hover_help;
     this.lastWorkflowId = ui.last_workflow_id;
   }
 
@@ -293,18 +339,22 @@ class AppState {
 
   // ================================================================ settings
   uiSettings(): UiSettings {
+    const parsed = Number(this.baud.trim());
+    const baudrate = Number.isInteger(parsed) && parsed > 0 ? parsed : this.lastNumericBaud;
     return {
       theme: this.themeSetting,
       serial: {
-        port: this.portSel, baudrate: Number(this.baud) || 115200, bytesize: Number(this.bytesize) || 8,
+        port: this.portSel, baudrate, bytesize: Number(this.bytesize) || 8,
         parity: this.parity, stopbits: this.stopbits,
         rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
       },
+      auto_baud: this.isAutoBaud,
       line_ending: this.lineEnding,
       local_echo: this.localEcho,
       diff_options: { ...this.diffOptions, context_lines: sanitizeContextLines(this.diffOptions.context_lines) },
       workflow_panel_open: this.panelOpen,
       last_workflow_id: this.selectedKey && this.selectedKey !== RECORDED_KEY ? this.selectedKey : undefined,
+      hover_help: this.hoverHelp,
     };
   }
 
@@ -354,22 +404,31 @@ class AppState {
     } catch (e) { this.fail("Listing ports", e); }
   }
 
-  buildConfig(): SerialConfig | string {
+  buildPortBaseConfig(): SerialConfig | string {
     const port = this.portSel.trim();
     if (!port) return "Select a COM port first.";
-    const baud = Number(this.baud.trim());
-    if (!Number.isInteger(baud) || baud <= 0) return "Baud rate must be a positive integer.";
     return {
-      port, baudrate: baud, bytesize: Number(this.bytesize), parity: this.parity, stopbits: this.stopbits,
+      port, baudrate: this.lastNumericBaud || 115200, bytesize: Number(this.bytesize), parity: this.parity, stopbits: this.stopbits,
       rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
     };
   }
 
+  buildConfig(): SerialConfig | string {
+    const base = this.buildPortBaseConfig();
+    if (typeof base === "string") return base;
+    const baud = Number(this.baud.trim());
+    if (!Number.isInteger(baud) || baud <= 0) return "Baud rate must be a positive integer.";
+    return { ...base, baudrate: baud };
+  }
+
   async connect(): Promise<boolean> {
+    if (this.detecting) return false;
+    if (this.isAutoBaud) return this.autoDetectAndConnect();
     const cfg = this.buildConfig();
     if (typeof cfg === "string") { this.setStatus(`Connection failed: ${cfg}`, "error"); return false; }
     try {
       await api.connect(cfg);
+      this.lastNumericBaud = cfg.baudrate;
       this.connected = true;
       return true;
     } catch (e) {
@@ -378,7 +437,49 @@ class AppState {
     }
   }
 
+  async autoDetectAndConnect(): Promise<boolean> {
+    if (this.detecting || this.connected) return false;
+    const cfg = this.buildPortBaseConfig();
+    if (typeof cfg === "string") { this.setStatus(`Connection failed: ${cfg}`, "error"); return false; }
+    this.detecting = true;
+    try {
+      const outcome = await api.autoDetectBaud(cfg);
+      if (outcome.status === "found") {
+        this.baud = String(outcome.baudrate);
+        this.lastNumericBaud = outcome.baudrate;
+        this.connected = true;
+        return true;
+      }
+      if (outcome.status === "not_found") {
+        const tried = outcome.tried.length ? outcome.tried.join(", ") : "none";
+        await this.alert(
+          `Could not find a fitting baud rate on ${cfg.port}.\n\n` +
+            `Tried: ${tried}\n\n` +
+            "Make sure the board is powered on and either printing output or responding to Enter, " +
+            "check Advanced serial settings (data bits, parity, stop bits, flow control), or select a baud rate manually.",
+          "No Fit Baud Rate Found",
+          "warning",
+        );
+      }
+      return false;
+    } catch (e) {
+      this.setStatus(`Connection failed: ${errText(e)}`, "error");
+      return false;
+    } finally {
+      this.detecting = false;
+    }
+  }
+
+  async cancelAutoBaud(): Promise<void> {
+    if (!this.detecting) return;
+    try { await api.cancelAutoBaud(); } catch (e) { this.fail("Cancelling auto-baud", e); }
+  }
+
   async toggleConnection(): Promise<void> {
+    if (this.detecting) {
+      await this.cancelAutoBaud();
+      return;
+    }
     if (this.connected) {
       try {
         if (this.run) await api.stopRun();
@@ -398,7 +499,7 @@ class AppState {
 
   // ================================================================ capture / terminal
   async toggleCapture(slot: Slot): Promise<void> {
-    if (this.run) return;
+    if (this.run || this.detecting) return;
     try {
       if (this.capture === slot) { await api.toggleCapture(slot); return; }
       if (this.capture !== null) await api.toggleCapture(this.capture);
@@ -417,6 +518,7 @@ class AppState {
     this.recorded = e.recorded;
     if (was !== null && e.capture === null) {
       if (e.recorded && e.recorded.count > 0) {
+        this.recordingSeq++;
         if (!this.dirty) this.loadKey(RECORDED_KEY);
         this.setPill(`Recorded ${e.recorded.count} cmd(s) — ready to replay or save`, "info");
       }
@@ -500,6 +602,8 @@ class AppState {
   async refreshDiff(reason: "terminal" | "other" = "other"): Promise<void> {
     if (!inTauri) return;
     const seq = ++this.diffSeq;
+    // A run refreshes the diff when it completes; diffing now would only stall the serial polling.
+    if (this.run) return;
     if (!this.bothLogs) {
       this.diff = null;
       this.diffFresh = false;
@@ -519,8 +623,10 @@ class AppState {
       this.diffFresh = true;
       this.diffEpoch++;
       if (this.lastResult && !this.run) {
+        // The result may be cleared or replaced (step edit, workflow switch) while this is in flight.
+        const target = this.lastResult;
         const r = await api.reevaluate(opts);
-        if (seq === this.diffSeq && r && !this.run) {
+        if (seq === this.diffSeq && r && !this.run && this.lastResult === target) {
           this.lastResult = r;
           this.applyResult(r, false);
         }
@@ -536,6 +642,8 @@ class AppState {
   }
 
   async exportDiff(): Promise<void> {
+    // Like the diff, the export waits for the run to finish (DiffBar disables it while busy).
+    if (this.busy) return;
     if (this.logs.good.count === 0 && this.logs.test.count === 0) {
       await this.alert("Capture or load board logs first.", "Nothing to Export", "info");
       return;
@@ -594,12 +702,15 @@ class AppState {
   loadKey(key: string | null): void {
     this.dirty = false;
     this.draft = false;
+    this.transientBaseline = null;
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
+      this.editorRecordingSeq = this.recordingSeq;
       this.editingId = null;
       this.wfName = "Recorded Workflow";
       this.wfDesc = "";
+      this.wfLineEnding = this.recorded.line_ending;
       this.setSteps(this.recorded.steps.map((st) => ({ ...st })));
       this.scriptText = "";
       this.setPill(`Recorded (${this.recorded.count} steps)`, "info");
@@ -610,6 +721,7 @@ class AppState {
       this.editingId = wf.id;
       this.wfName = wf.name;
       this.wfDesc = wf.description;
+      this.wfLineEnding = wf.line_ending;
       this.setSteps(wf.steps.map((s) => ({ ...s })));
       this.scriptText = wf.script_text ?? "";
       this.setPill(
@@ -621,6 +733,7 @@ class AppState {
       this.editingId = null;
       this.wfName = "";
       this.wfDesc = "";
+      this.wfLineEnding = this.lineEnding;
       this.setSteps([]);
       this.scriptText = "";
       this.setPill("No workflow selected", "neutral");
@@ -628,14 +741,17 @@ class AppState {
   }
 
   async newWorkflow(): Promise<void> {
+    if (this.run || this.starting) return;
     if (!(await this.discardOk())) return;
     if (!this.draft) this.prevKey = this.selectedKey;
     this.draft = true;
     this.dirty = false;
+    this.transientBaseline = null;
     this.editingId = null;
     this.selectedKey = null;
     this.wfName = "New Custom Workflow";
     this.wfDesc = "";
+    this.wfLineEnding = this.lineEnding;
     this.setSteps([]);
     this.scriptText = "";
     this.clearResult();
@@ -646,7 +762,8 @@ class AppState {
 
   /** Close the editor panel; a never-saved draft is discarded (after confirming) and the previous selection restored. */
   async closePanel(): Promise<boolean> {
-    if (this.run) { this.panelOpen = false; return true; }
+    // While a run starts or runs the editor keeps its workflow (the run's result belongs to it).
+    if (this.busy) { this.panelOpen = false; return true; }
     if (this.closing) return false;
     this.closing = true;
     try {
@@ -667,10 +784,17 @@ class AppState {
     const steps = this.editSteps.map((s) => ({ ...s }));
     let script = this.scriptText;
     if (script && !(await api.scriptMatches(script, steps))) script = "";
+    // The stored full log of a baseline run also holds output between steps (@sleep, every
+    // @repeat pass), so keep it while the steps are unchanged; after edits only the join fits.
+    // An unsaved workflow keeps the full log of its last baseline run in the editor.
+    const ex = this.existing();
+    const base = ex ? { steps: ex.steps, log: ex.known_good_log, eol: ex.line_ending } : this.transientBaseline;
+    const keptLog = base && base.log !== "" && base.eol === this.wfLineEnding &&
+      sameSteps(base.steps, steps) ? base.log : null;
     return {
       id, name, description,
-      line_ending: this.lineEnding,
-      known_good_log: steps.map((s) => s.expected_output).join(""),
+      line_ending: this.wfLineEnding,
+      known_good_log: keptLog ?? steps.map((s) => s.expected_output).join(""),
       baseline_captured: steps.some((s) => s.expected_output !== "" || (isCommand(s) && s.has_baseline === true)),
       created_at: createdAt,
       updated_at: createdAt,
@@ -693,6 +817,8 @@ class AppState {
   }
 
   async saveCurrent(): Promise<Workflow | null> {
+    // The baseline run of a saved workflow stores its run-start copy when it completes.
+    if (this.run || this.starting) return null;
     const name = this.wfName.trim();
     if (!name) { await this.alert("Please enter a workflow name.", "Missing Name"); return null; }
     if (this.editSteps.length === 0) {
@@ -740,10 +866,34 @@ class AppState {
   }
 
   async importWorkflow(): Promise<void> {
+    if (this.run || this.starting) return;
     if (!(await this.discardOk())) return;
     try {
       const wf = await api.importWorkflow();
       if (!wf) return;
+      // An export of an unsaved workflow (older versions wrote "transient"): a baseline run of any
+      // draft would otherwise overwrite the imported workflow.
+      if (!wf.id || wf.id === "transient") {
+        wf.id = await api.newWorkflowId();
+        wf.created_at = nowIso();
+      }
+      // Exports keep their id: saving would silently replace that workflow and its baseline.
+      const clash = this.workflows.find((w) => w.id === wf.id);
+      if (clash) {
+        const stamp = (t: string) => t ? t.slice(0, 19).replace("T", " ") : "unknown";
+        // Replace is the OK button, so closing the dialog (or a dialog failure) imports a copy.
+        const replace = await ask(
+          `'${clash.name}' (last saved ${stamp(clash.updated_at)}) has the same id as the imported ` +
+            `'${wf.name}' (saved ${stamp(wf.updated_at)}).\n\n` +
+            `Replace '${clash.name}', including its steps and Known-Good baseline, or import the file as a copy?`,
+          { title: "Workflow Already Exists", kind: "warning", okLabel: `Replace '${clash.name}'`, cancelLabel: "Import as a copy" },
+        ).catch(() => false);
+        if (!replace) {
+          wf.id = await api.newWorkflowId();
+          wf.created_at = nowIso();
+          if (this.workflows.some((w) => w.name === wf.name)) wf.name = `${wf.name} (imported)`;
+        }
+      }
       this.workflows = await api.saveWorkflow(wf);
       this.loadKey(wf.id);
       this.panelOpen = true;
@@ -754,6 +904,10 @@ class AppState {
     const wf = await this.buildForRun().catch(() => null);
     if (!wf) { await this.alert("Create or select a workflow first.", "Nothing to Export", "info"); return; }
     try {
+      // "transient" must not leave the app (see importWorkflow); the stamp tells copies apart on import.
+      const ex = this.existing();
+      if (!ex) wf.id = await api.newWorkflowId();
+      wf.updated_at = ex && !this.dirty ? ex.updated_at : nowIso();
       const stem = wf.name.replace(/[^\w.\- ]+/g, "_").trim().replace(/\s+/g, "_") || "workflow";
       await api.exportWorkflow(wf, `${stem}.json`);
     } catch (e) { await this.alert(`Could not export workflow:\n${errText(e)}`, "Export Failed", "error"); }
@@ -765,6 +919,18 @@ class AppState {
       return;
     }
     if (!name.trim()) return;
+    if (this.selectedKey === RECORDED_KEY && this.transientBaseline && this.editorRecordingSeq === this.recordingSeq) {
+      // The editor holds a baseline captured by "Run on Good" on the current recorded session: save
+      // that (steps and full log), not the backend's recording, which has the recording's outputs.
+      // After a newer recording the editor shows an older one, so that falls through to saving the new one.
+      const prevName = this.wfName;
+      this.wfName = name.trim();
+      const wf = await this.saveCurrent();
+      if (!wf) { this.wfName = prevName; return; }
+      this.panelOpen = true;
+      this.setStatus(`Saved workflow '${wf.name}' (${wf.steps.length} cmds)`, "ok");
+      return;
+    }
     if (!(await this.discardOk())) return;
     try {
       const wf = await api.saveRecorded(name.trim());
@@ -819,7 +985,8 @@ class AppState {
       const same = old.command === nw.command;
       updated = {
         ...old, command: nw.command, wait_ms: nw.wait_ms, note: nw.note,
-        line_ending: nw.line_ending !== null ? nw.line_ending : old.line_ending,
+        // A changed command drops the old step's own line ending (an @ctrl key has "").
+        line_ending: nw.line_ending != null ? nw.line_ending : same ? old.line_ending : null,
         expected_output: same ? old.expected_output : "",
         has_baseline: same ? old.has_baseline : false,
       };
@@ -852,6 +1019,24 @@ class AppState {
     this.dirty = true;
     this.lastResult = null;
     this.selectedStep = t;
+  }
+
+  /**
+   * Change the workflow's line ending. Command steps that pinned the old one (recorded steps), or that
+   * carry "" without being an @ctrl key, drop their own value (null) so the new one really applies.
+   * @ctrl keys keep their "" (sent with no line ending); other pinned values stay.
+   */
+  setWorkflowLineEnding(eol: string): void {
+    const prev = this.wfLineEnding;
+    if (eol === prev) return;
+    this.wfLineEnding = eol;
+    const follows = (s: WorkflowStep) =>
+      isCommand(s) && !isCtrlStep(s) && (s.line_ending === prev || s.line_ending === "");
+    if (this.editSteps.some(follows)) {
+      this.setSteps(this.editSteps.map((s) => (follows(s) ? { ...s, line_ending: null } : s)));
+    }
+    this.dirty = true;
+    this.lastResult = null;
   }
 
   // ---- script editor
@@ -896,8 +1081,11 @@ class AppState {
 
   // ================================================================ running
   async runSelected(mode: RunMode): Promise<void> {
-    if (!this.connected || this.run || this.capture !== null) return;
+    if (!this.connected || this.run || this.starting || this.capture !== null) return;
+    this.starting = true;
+    let launched = false;
     try {
+      const owner = { key: this.selectedKey, editingId: this.editingId, draft: this.draft, name: "", eol: "" };
       const wf = await this.buildForRun();
       if (!wf || wf.steps.length === 0) {
         await this.alert("Select or build a workflow with at least one command.", "No Commands", "info");
@@ -924,8 +1112,17 @@ class AppState {
       this.runMessage = "";
       this.lastTrace = [];
       this.setPill(`Running (${mode === "baseline" ? "Good" : "Test"})…`, "info");
+      this.runOwner = { ...owner, name: wf.name, eol: wf.line_ending };
+      this.runClosed = false;
       await api.runWorkflow(wf, mode, $state.snapshot(this.diffOptions) as DiffOptions);
-    } catch (e) { await this.alert(errText(e), "Cannot Run", "error"); }
+      launched = true;
+    } catch (e) {
+      this.runOwner = null;
+      await this.alert(errText(e), "Cannot Run", "error");
+    } finally {
+      // Once launched, the Run / RunComplete events clear it (they may arrive after this resolves).
+      if (!launched || this.run) this.starting = false;
+    }
   }
 
   async stopRun(): Promise<void> {
@@ -933,27 +1130,55 @@ class AppState {
   }
 
   private onRun(e: RunEvent): void {
+    // A "running" state that arrives after the run's completion is stale: applying it would leave
+    // the UI stuck in Running with Stop doing nothing.
+    if (e.run && this.runClosed) return;
     this.run = e.run;
+    this.starting = false;
     if (e.messages.length) this.runMessage = e.messages[e.messages.length - 1];
     if (!e.run) this.runMessage = "";
   }
 
   private async onRunComplete(r: RunComplete): Promise<void> {
+    this.runClosed = true;
     this.run = null;
+    this.starting = false;
     this.runMessage = "";
+    const owner = this.runOwner;
+    this.runOwner = null;
+    // Unknown owner (the page was reloaded mid-run): apply to the editor as before.
+    const mine = owner === null ||
+      (owner.key === this.selectedKey && owner.editingId === this.editingId && owner.draft === this.draft);
     this.lastTrace = r.trace;
+    this.lastTraceName = r.result?.workflow_name ?? owner?.name ?? this.wfName;
+    // The backend already stored the new baseline: keep the list in step even if it is not shown.
+    const sw = r.saved_workflow;
+    if (sw) {
+      this.workflows = this.workflows.some((w) => w.id === sw.id)
+        ? this.workflows.map((w) => (w.id === sw.id ? sw : w))
+        : [...this.workflows, sw];
+    }
+    if (!mine) {
+      const what = r.mode === "baseline" ? (r.aborted ? "Baseline aborted" : "Baseline captured") : "Test run finished";
+      // The pill, not the status bar: the backend's idle status follows this event and would replace it.
+      this.setPill(`${what} for '${owner?.name}' (not shown: the editor has another workflow open)`, "warn");
+      await this.refreshDiff();
+      return;
+    }
     if (r.mode === "baseline") {
       if (!r.aborted && r.captured_steps) {
         this.logs.good.reset(r.captured_full_log);
-        if (r.saved_workflow) {
-          const sw = r.saved_workflow;
-          const list = this.workflows.some((w) => w.id === sw.id)
-            ? this.workflows.map((w) => (w.id === sw.id ? sw : w))
-            : [...this.workflows, sw];
-          this.workflows = list;
+        if (sw) {
           this.loadKey(sw.id);
         } else {
+          // A transient workflow (draft or recorded session): the baseline exists only in the editor.
           this.setSteps(r.captured_steps);
+          this.dirty = true;
+          this.transientBaseline = {
+            steps: r.captured_steps.map((s) => ({ ...s })),
+            log: r.captured_full_log,
+            eol: owner?.eol ?? this.wfLineEnding,
+          };
         }
         this.setPill(
           r.check_failures
@@ -964,13 +1189,13 @@ class AppState {
       } else {
         this.setPill("Baseline aborted", "fail");
       }
-      await this.refreshDiff();
     } else if (r.result) {
       this.lastResult = r.result;
       this.applyResult(r.result, true);
       this.panelOpen = true;
-      await this.refreshDiff();
     }
+    // Diffs are skipped while a run is active; refresh once now that it is over.
+    await this.refreshDiff();
   }
 
   applyResult(res: TestResultView, autoSelect: boolean): void {

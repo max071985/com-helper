@@ -8396,8 +8396,8 @@
     "note": ""
    }
   ],
-  "formatted": "@ctrl c\n@ctrl [\n@send \"\u0000\"\n@ctrl _\n",
-  "formatted_wait_250": "@ctrl c\n@wait 500\n@ctrl [\n@wait 500\n@send \"\u0000\"\n@wait 500\n@ctrl _\n@wait 500\n",
+  "formatted": "@ctrl c\n@ctrl [\n@ctrl @\n@ctrl _\n",
+  "formatted_wait_250": "@ctrl c\n@wait 500\n@ctrl [\n@wait 500\n@ctrl @\n@wait 500\n@ctrl _\n@wait 500\n",
   "summary": "4 commands",
   "views": [
    {
@@ -8415,7 +8415,7 @@
     "effective_timeout_ms": 10000
    },
    {
-    "display": "@send \"\u0000\"",
+    "display": "@ctrl @",
     "wait": "500",
     "wait_long": "fixed wait 500 ms",
     "smart": false,

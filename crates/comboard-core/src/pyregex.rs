@@ -5,7 +5,19 @@
 //! backtracking features Python has (look-around, back-references, atomic groups); this
 //! module rewrites the few spots where the two dialects read the same text differently.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use fancy_regex::{Regex, RegexBuilder};
+
+/// Backtracking budget of a search over up to `BASE_BACKTRACK_LIMIT / BACKTRACK_PER_BYTE` bytes.
+pub const BASE_BACKTRACK_LIMIT: usize = 1_000_000;
+/// Budget per byte of a longer haystack. A look-around or back-reference scan costs one to three
+/// steps per byte (measured: `(?<=FAULT )\d` 1, `(?<!no )error` 2, `(\w+) \1` 2.6), so ordinary
+/// patterns never run out; catastrophic backtracking (nested quantifiers) grows exponentially
+/// and still does. Kept low because such a pattern spends the whole budget on every check
+/// (about 26 ns per step in a release build: 26 ms at the base budget, 270 ms at 1 MB).
+pub const BACKTRACK_PER_BYTE: usize = 10;
 
 /// Rewrite a Python pattern into the equivalent fancy-regex pattern.
 ///
@@ -124,14 +136,61 @@ pub fn translate(pattern: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Compile a Python pattern with `re.MULTILINE`, as conditions do.
-pub fn compile(pattern: &str) -> Result<Regex, String> {
-    RegexBuilder::new(&translate(pattern)?)
+/// Backtracking budget for a search over `len` bytes: `max(BASE_BACKTRACK_LIMIT,
+/// BACKTRACK_PER_BYTE * len)`, with `len` rounded up to a power of two so a pattern is compiled
+/// at most once per doubling of the output. A pure function of the length: the same text always
+/// gets the same budget, so the verdict does not depend on anything but the text.
+pub fn backtrack_limit_for(len: usize) -> usize {
+    BASE_BACKTRACK_LIMIT.max(len.max(1).checked_next_power_of_two().unwrap_or(usize::MAX).saturating_mul(BACKTRACK_PER_BYTE))
+}
+
+fn build(translated: &str, backtrack_limit: usize) -> Result<Regex, String> {
+    RegexBuilder::new(translated)
         .multi_line(true)
-        .backtrack_limit(200_000)
+        .backtrack_limit(backtrack_limit)
         .delegate_size_limit(2 * 1024 * 1024)
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// Compile a Python pattern with `re.MULTILINE`, as conditions do, with the base backtracking
+/// budget. Conditions use [`ScaledRegex`], whose budget grows with the output.
+pub fn compile(pattern: &str) -> Result<Regex, String> {
+    build(&translate(pattern)?, BASE_BACKTRACK_LIMIT)
+}
+
+/// A compiled pattern whose backtracking budget scales with the text it searches (see
+/// [`backtrack_limit_for`]). The compiled variants are cached and shared between clones.
+#[derive(Debug, Clone)]
+pub struct ScaledRegex {
+    translated: String,
+    by_limit: Arc<Mutex<HashMap<usize, Arc<Regex>>>>,
+}
+
+impl ScaledRegex {
+    /// Compile `pattern` (Python dialect); an invalid pattern is an error here, never later.
+    pub fn new(pattern: &str) -> Result<Self, String> {
+        let translated = translate(pattern)?;
+        let base = build(&translated, BASE_BACKTRACK_LIMIT)?;
+        Ok(Self { translated, by_limit: Arc::new(Mutex::new(HashMap::from([(BASE_BACKTRACK_LIMIT, Arc::new(base))]))) })
+    }
+
+    /// The pattern compiled with the budget for searching `haystack`.
+    pub fn for_haystack(&self, haystack: &str) -> Arc<Regex> {
+        let limit = backtrack_limit_for(haystack.len());
+        let mut cache = self.by_limit.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(re) = cache.get(&limit) {
+            return re.clone();
+        }
+        // The pattern already compiled once, so only the budget differs; fall back to the base
+        // budget if a rebuild should still fail.
+        let re = match build(&self.translated, limit) {
+            Ok(re) => Arc::new(re),
+            Err(_) => cache[&BASE_BACKTRACK_LIMIT].clone(),
+        };
+        cache.insert(limit, re.clone());
+        re
+    }
 }
 
 #[cfg(test)]
@@ -139,9 +198,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backtracking_is_bounded() {
+    fn plain_patterns_use_the_linear_engine() {
+        // No fancy features: delegated to the `regex` crate, which never backtracks.
         let re = compile("(a+)+b").unwrap();
         let evil = format!("{}c", "a".repeat(30));
-        assert!(re.find(&evil).ok().flatten().is_none());
+        assert!(matches!(re.find(&evil), Ok(None)));
+    }
+
+    /// Exponential backtracking in the fancy VM (the back-reference keeps it out of the
+    /// linear engine): no budget is enough, so it always stops with an error.
+    fn catastrophic() -> (Regex, String) {
+        (compile(r"(\w+)+(?=\1)b").unwrap(), format!("{}c", "a".repeat(30)))
+    }
+
+    #[test]
+    fn backtracking_is_bounded() {
+        // Catastrophic patterns stop with an error instead of hanging. Callers must treat the
+        // error as "could not evaluate", never as "no match".
+        let (re, evil) = catastrophic();
+        assert!(re.find(&evil).is_err());
+        let scaled = ScaledRegex::new(r"(\w+)+(?=\1)b").unwrap();
+        assert!(scaled.for_haystack(&evil).find(&evil).is_err());
+        let long = format!("{}{evil}", "x ".repeat(20_000));
+        assert!(scaled.for_haystack(&long).find(&long).is_err());
+    }
+
+    #[test]
+    fn budget_scales_with_the_output_so_long_scans_succeed() {
+        // A look-behind scan costs about one step per byte: 400 KB ran out of the old fixed
+        // budget (200 000 steps), so the condition always failed on long boot logs.
+        let big = format!("{}FAULT 7", "line ok\n".repeat(50_000));
+        let re = ScaledRegex::new(r"(?<=FAULT )\d").unwrap();
+        assert_eq!(re.for_haystack(&big).find(&big).unwrap().map(|m| m.as_str()), Some("7"));
+        assert!(matches!(re.for_haystack("line ok").find("line ok"), Ok(None)));
+    }
+
+    #[test]
+    fn budget_is_a_pure_function_of_the_length() {
+        assert_eq!(backtrack_limit_for(0), BASE_BACKTRACK_LIMIT);
+        assert_eq!(backtrack_limit_for(65_536), BASE_BACKTRACK_LIMIT);
+        assert_eq!(backtrack_limit_for(65_537), 131_072 * BACKTRACK_PER_BYTE);
+        assert_eq!(backtrack_limit_for(400_000), 524_288 * BACKTRACK_PER_BYTE);
+        assert_eq!(backtrack_limit_for(300_000), backtrack_limit_for(524_288));
+        assert_eq!(backtrack_limit_for(usize::MAX), usize::MAX);
+        let re = ScaledRegex::new("a").unwrap();
+        assert!(Arc::ptr_eq(&re.for_haystack(&"x".repeat(300_000)), &re.clone().for_haystack(&"y".repeat(400_000))));
     }
 }

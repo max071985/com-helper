@@ -5,9 +5,11 @@ __pycache__/
 # Release binaries (build/ and dist/ are leftovers of the old PyInstaller build)
 build/
 dist/
-release/*.zip
-release/COMBoardDiff/*.exe
-release/COMBoardDiff/*.html
+# release/: only the hand-written readme is tracked; everything build.ps1 or a
+# tester puts there (exe, guide, zip, .pdb, logs, exported workflows) is not.
+release/**
+!release/COMBoardDiff/
+!release/COMBoardDiff/HOW_TO_USE.txt
 
 # Secrets & credentials
 .env
@@ -17,6 +19,12 @@ release/COMBoardDiff/*.html
 *.pfx
 *.p12
 *.secret
+
+# Machine-local agent / editor settings
+.claude/settings.local.json
+.claude/*.local.*
+CLAUDE.local.md
+.claude/worktrees/
 
 # Rust / Tauri / UI
 target/

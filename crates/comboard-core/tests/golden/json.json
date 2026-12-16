@@ -171,11 +171,11 @@
     "expected_output": null
    },
    "out": {
-    "command": "None",
+    "command": "",
     "wait_ms": 500,
-    "expected_output": "None",
+    "expected_output": "",
     "line_ending": null,
-    "note": "None"
+    "note": ""
    }
   },
   {
@@ -391,7 +391,7 @@
    "out": {
     "id": "x1",
     "name": "Untitled Workflow",
-    "description": "None",
+    "description": "",
     "line_ending": "\n",
     "known_good_log": "log",
     "baseline_captured": true,
@@ -435,7 +435,7 @@
    }
   }
  ],
- "store_text": "{\n  \"schema_version\": 2,\n  \"workflows\": [\n    {\n      \"id\": \"abc\",\n      \"name\": \"N\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"\",\n      \"baseline_captured\": false,\n      \"created_at\": \"2024-01-01T00:00:00+00:00\",\n      \"updated_at\": \"2024-01-02T00:00:00+00:00\",\n      \"steps\": [\n        {\n          \"command\": \"a\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        },\n        {\n          \"command\": \"\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\",\n          \"kind\": \"end\"\n        }\n      ]\n    },\n    {\n      \"id\": \"x1\",\n      \"name\": \"Untitled Workflow\",\n      \"description\": \"None\",\n      \"line_ending\": \"\\n\",\n      \"known_good_log\": \"log\",\n      \"baseline_captured\": true,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [],\n      \"script_text\": \"a\\n\"\n    },\n    {\n      \"id\": \"x2\",\n      \"name\": \"\\u00dcn\\u00efcode \\u2713\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"tab\\tquote\\\" back\\\\ ctl\\u0001 emoji \\ud83d\\ude00\",\n      \"baseline_captured\": false,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [\n        {\n          \"command\": \"\\u00e9\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        }\n      ]\n    }\n  ]\n}",
+ "store_text": "{\n  \"schema_version\": 2,\n  \"workflows\": [\n    {\n      \"id\": \"abc\",\n      \"name\": \"N\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"\",\n      \"baseline_captured\": false,\n      \"created_at\": \"2024-01-01T00:00:00+00:00\",\n      \"updated_at\": \"2024-01-02T00:00:00+00:00\",\n      \"steps\": [\n        {\n          \"command\": \"a\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        },\n        {\n          \"command\": \"\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\",\n          \"kind\": \"end\"\n        }\n      ]\n    },\n    {\n      \"id\": \"x1\",\n      \"name\": \"Untitled Workflow\",\n      \"description\": \"\",\n      \"line_ending\": \"\\n\",\n      \"known_good_log\": \"log\",\n      \"baseline_captured\": true,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [],\n      \"script_text\": \"a\\n\"\n    },\n    {\n      \"id\": \"x2\",\n      \"name\": \"\\u00dcn\\u00efcode \\u2713\",\n      \"description\": \"\",\n      \"line_ending\": \"\\r\\n\",\n      \"known_good_log\": \"tab\\tquote\\\" back\\\\ ctl\\u0001 emoji \\ud83d\\ude00\",\n      \"baseline_captured\": false,\n      \"created_at\": \"c\",\n      \"updated_at\": \"u\",\n      \"steps\": [\n        {\n          \"command\": \"\\u00e9\",\n          \"wait_ms\": 500,\n          \"expected_output\": \"\",\n          \"line_ending\": null,\n          \"note\": \"\"\n        }\n      ]\n    }\n  ]\n}",
  "export_text": "{\n  \"schema_version\": 2,\n  \"workflow\": {\n    \"id\": \"x2\",\n    \"name\": \"\\u00dcn\\u00efcode \\u2713\",\n    \"description\": \"\",\n    \"line_ending\": \"\\r\\n\",\n    \"known_good_log\": \"tab\\tquote\\\" back\\\\ ctl\\u0001 emoji \\ud83d\\ude00\",\n    \"baseline_captured\": false,\n    \"created_at\": \"c\",\n    \"updated_at\": \"u\",\n    \"steps\": [\n      {\n        \"command\": \"\\u00e9\",\n        \"wait_ms\": 500,\n        \"expected_output\": \"\",\n        \"line_ending\": null,\n        \"note\": \"\"\n      }\n    ]\n  }\n}",
  "store_input": [
   {

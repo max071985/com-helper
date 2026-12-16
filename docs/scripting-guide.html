@@ -255,6 +255,8 @@ FW v2.1.0
 </div>
 </div>
 
+<div class="note">The condition is checked again every time more output arrives, and once more on the final output. If later output undoes a match (<code>@until "READY" and not "ERROR"</code> followed by <code>ERROR</code>, or <code>value "load=([0-9]+)" &lt; 20</code> while <code>load=95</code> is still being printed), the step keeps waiting. This works as long as the step is still waiting: output that arrives during the 150 ms of quiet after a match is checked too, but output after the step has ended belongs to the next step, and a board that keeps printing ends the step 2 s after the match. A match counts from when its text arrived, so a slow refresh of the app does not turn it into a timeout. A condition such as <code>@until not "ERROR"</code> waits for the command's first output; it does not match before anything has arrived.</div>
+
 <p>To wait for whichever of several texts comes first, join them with <code>or</code>. <code>@timeout</code> sets the longest wait; the default is 10 s.</p>
 <div class="ex">
 <div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">selftest
@@ -315,6 +317,8 @@ R5=0x0001</pre><span class="at">one line every 0.3 s, from 0.1 s to 1.6 s</span>
 </div>
 </div>
 </div>
+
+<p>A match that arrives just before the timeout still counts. The step ends at the timeout without its full 150 ms of quiet, and the Run Trace says <i>settle cut short by timeout</i>. With an explicit <code>@idle</code>, the quiet time is part of the wait, so missing it is a timeout.</p>
 
 <p>To handle a timeout yourself, use <code>@on_timeout continue</code> and react with <code>@if timeout</code>.</p>
 <div class="ex">
@@ -457,6 +461,7 @@ selftest
 <tr data-cond='"ERROR" or "FAULT"' data-out="FAULT 3" data-want="true"><td><code>"ERROR" or "FAULT"</code></td><td>meets at least one check</td><td><code>FAULT 3</code></td><td class="yes">true</td></tr>
 </tbody></table>
 <p style="margin-top:12px">Chain any number of checks with <code>and</code>, or with <code>or</code>, but not both on one line. For mixed logic, put one <code>@if</code> inside another. An unquoted single word works too (<code>@if READY</code>), but quoting is always safe.</p>
+<div class="note w">A regex with look-ahead, look-behind or a back-reference, such as <code>(?&lt;!no )error</code>, has a step budget that grows with the output, so ordinary patterns handle long logs. A pattern that backtracks without end, such as <code>(\w+)+(?=\1)b</code>, still gives up. The check then counts as <b>false, even after <code>not</code></b>, and the app says why: <code>@expect</code> fails with <i>regex "…" is too complex for N KB of output</i>, and <code>@if</code> notes it in the Run Trace. In <code>@until</code> it counts as no match while the step keeps waiting, because more output can still make it match; if it never does, the step ends at its timeout with the error, and it is an error even with <code>@on_timeout continue</code>. Plain patterns and text checks never give up.</div>
 
 <div class="cols">
 <div class="card"><h3>Nested decisions</h3><p>"Link is up, and it's fast."</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">link_status
@@ -640,7 +645,7 @@ tail_log
 <thead><tr><th>Line</th><th>What it does</th></tr></thead>
 <tbody>
 <tr><td><code># text</code></td><td>A comment. It shows as the note of the next step. A <code>#</code> after a command is not a comment.</td></tr>
-<tr><td><code>@send "text"</code></td><td>Sends text exactly as written. Use it for commands that start with <code>@</code> or <code>#</code>, or that need leading spaces.</td></tr>
+<tr><td><code>@send "text"</code></td><td>Sends the text between the quotes. Use it for commands that start with <code>@</code> or <code>#</code>, or that need leading spaces. Inside the quotes, <code>\"</code> is a quote (<code>\'</code> inside single quotes) and <code>\u{hex}</code> is the character with that code (1 to 6 hex digits, e.g. <code>\u{d}</code> for CR); every other backslash, and a <code>\u{…}</code> that names no character, is sent as is. The same applies to quoted <code>@log</code> and <code>@fail</code> text.</td></tr>
 <tr><td><code>@send ""</code></td><td>Presses Enter only.</td></tr>
 <tr><td><code>@ctrl c</code></td><td>Sends Ctrl+C, with no Enter. Any letter works: <code>@ctrl d</code>, <code>@ctrl z</code>.</td></tr>
 <tr><td><code>@sleep 2s</code></td><td>Pauses without sending anything. Output that arrives meanwhile is logged but can't be checked.</td></tr>
@@ -788,7 +793,7 @@ Type what the board would print:
 <tr><td><code>@log &lt;text&gt;</code></td><td>anywhere</td><td>A note in the run trace.</td></tr>
 <tr><td><code>@fail &lt;text&gt;</code></td><td>anywhere</td><td>Fail the run and stop.</td></tr>
 <tr><td><code>@stop</code></td><td>anywhere</td><td>End early. Not a failure.</td></tr>
-<tr><td><code>@send &lt;text&gt;</code></td><td>anywhere</td><td>Send text exactly as written.</td></tr>
+<tr><td><code>@send &lt;text&gt;</code></td><td>anywhere</td><td>Send the text. In quotes, <code>\"</code> and <code>\u{hex}</code> are escapes; other backslashes are literal.</td></tr>
 <tr><td><code>@ctrl &lt;letter&gt;</code></td><td>anywhere</td><td>Send Ctrl+letter, with no Enter.</td></tr>
 <tr><td><code>@default &lt;setting&gt; &lt;value&gt;</code></td><td>anywhere</td><td>For the commands below: wait, until, idle, timeout, on_timeout, compare. Use <code>off</code> to clear until or idle.</td></tr>
 </tbody></table>

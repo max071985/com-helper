@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, type Slot } from "../../lib/api";
+  import { help } from "../../lib/help-tooltip.svelte";
   import { stripAnsi } from "../../lib/logbuffer.svelte";
   import { app } from "../../lib/state.svelte";
   import Modal from "../Modal.svelte";
@@ -23,6 +24,8 @@
   const strip = $derived(app.diffOptions.strip_ansi);
   const enabled = $derived(app.cliEnabled(slot));
 
+  /** The pane a run writes to (a test run puts the static expected log in Known-Good). */
+  const runSlot = $derived(app.run === null ? null : app.run.mode === "baseline" ? "good" : "test");
   let vp: VirtualPane | undefined = $state();
   export function setScrollTop(top: number) { vp?.setScrollTop(top); }
 
@@ -30,8 +33,14 @@
   $effect(() => {
     void buf.epoch;
     untrack(() => {
-      if (app.capture !== null || app.run !== null) vp?.scrollToEnd(); else vp?.scrollToTop();
+      if (app.capture !== null || runSlot === slot) vp?.scrollToEnd(); else vp?.scrollToTop();
     });
+  });
+  // A run, or a recording into this pane, starts: follow the end. The log may be replaced before
+  // the Run / Capture event arrives (then the effect above scrolled to the top and unpinned).
+  const live = $derived(runSlot === slot || app.capture === slot);
+  $effect(() => {
+    if (live) untrack(() => vp?.scrollToEnd());
   });
   // A fresh diff: terminal sessions keep following the end; everything else starts at the top.
   $effect(() => {
@@ -64,12 +73,19 @@
   const hist = $derived(app.history[slot]);
   $effect(() => { histIdx = hist.length; });
 
+  /** True while a send is in flight: a repeated Enter must not send the same entry twice. */
+  let sending = false;
   async function submit() {
-    if (!enabled) return;
+    if (!enabled || sending) return;
     const cmd = entry;
-    if (await app.send(slot, cmd)) {
-      entry = "";
-      if (cmd.trim()) histIdx = hist.length;
+    sending = true;
+    try {
+      if (await app.send(slot, cmd)) {
+        entry = "";
+        if (cmd.trim()) histIdx = hist.length;
+      }
+    } finally {
+      sending = false;
     }
   }
   function onKey(e: KeyboardEvent) {
@@ -124,16 +140,21 @@
 
 <section class="pane" class:rec={recording}>
   <header>
-    <div class="ttl"><strong>{title}</strong><span class="muted sub">{subtitle}</span></div>
+    <div class="ttl"><strong use:help={{ id: slot === "good" ? "goodPane" : "testPane", label: true }}>{title}</strong><span class="muted sub">{subtitle}</span></div>
     <span class="muted count">{buf.count} line{buf.count === 1 ? "" : "s"}</span>
     {#if recording}<span class="reccnt">● {app.recordingCount} cmd(s)</span>{/if}
     <div class="acts">
-      <button class="rec" class:active={recording} disabled={app.busy || !app.inTauri}
+      <button class="rec" class:active={recording} disabled={app.busy || app.detecting || !app.inTauri}
+        use:help={{ id: "recordBtn", disabledReason: app.busy ? "A workflow is running" : app.detecting ? "Baud detection is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}
         onclick={() => app.toggleCapture(slot)}>{recording ? "■ Stop" : "● Record"}</button>
-      <button onclick={() => app.loadLog(slot)} disabled={!canEdit}>Load…</button>
-      <button onclick={() => app.saveLog(slot)} disabled={!canSave}>Save…</button>
-      <button onclick={paste} disabled={!canEdit}>Paste</button>
-      <button onclick={() => app.setLogText(slot, "")} disabled={!canClear}>Clear</button>
+      <button onclick={() => app.loadLog(slot)} disabled={!canEdit}
+        use:help={{ id: "loadLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : undefined }}>Load…</button>
+      <button onclick={() => app.saveLog(slot)} disabled={!canSave}
+        use:help={{ id: "saveLog", disabledReason: !app.inTauri ? "Available in the desktop app" : buf.count === 0 ? "Log is empty" : undefined }}>Save…</button>
+      <button onclick={paste} disabled={!canEdit}
+        use:help={{ id: "pasteLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : undefined }}>Paste</button>
+      <button onclick={() => app.setLogText(slot, "")} disabled={!canClear}
+        use:help={{ id: "clearLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : buf.count === 0 ? "Log is already empty" : undefined }}>Clear</button>
     </div>
   </header>
 
@@ -164,6 +185,7 @@
   <footer>
     <span class="prompt mono">&gt;</span>
     <input type="text" class="mono" bind:value={entry} onkeydown={onKey} disabled={!enabled}
+      use:help={{ id: "cliInput", disabledReason: !enabled ? (app.connected ? "Disabled while running or recording the other board" : "Connect to a board first") : undefined }}
       placeholder={enabled ? "Type a command, Enter to send (↑/↓ history)" : app.connected ? "Disabled while running or recording the other board" : "Connect to send commands"}
       aria-label="{title} command" spellcheck="false" autocomplete="off" />
     <button onclick={submit} disabled={!enabled}>Send</button>

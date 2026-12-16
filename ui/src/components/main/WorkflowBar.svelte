@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app, RECORDED_KEY } from "../../lib/state.svelte";
+  import { help } from "../../lib/help-tooltip.svelte";
   import Modal from "../Modal.svelte";
 
   const tone = $derived({ neutral: "", info: "badge-info", ok: "badge-pass", warn: "badge-warn", fail: "badge-fail" }[app.pill.tone]);
@@ -42,31 +43,36 @@
 </script>
 
 <div class="bar">
-  <label for="wf" class="muted">Workflow</label>
-  <select id="wf" value={selectValue} onchange={onSelect} disabled={app.busy} class="wf">
+  <label for="wf" class="muted" use:help={"workflow"}>Workflow</label>
+  <select id="wf" value={selectValue} onchange={onSelect} disabled={app.busy} class="wf"
+    use:help={{ id: "workflow", disabledReason: app.busy ? "A workflow run is in progress" : undefined }}>
     {#if app.selectedKey === null}<option value="">{placeholder}</option>{/if}
     {#each app.workflowOptions as o (o.key)}<option value={o.key}>{o.label}</option>{/each}
   </select>
 
   {#if app.dirty && !app.panelOpen}<span class="chip unsaved" title="This workflow has unsaved changes — Save in the editor or press Ctrl+S">● Unsaved</span>{/if}
   <button class:on={app.panelOpen} aria-pressed={app.panelOpen} onclick={toggleEdit} disabled={!canEdit}
-    title={!canEdit ? "Select a workflow or click + New" : app.panelOpen ? "Hide the workflow editor" : "Show the workflow editor"}>✎ Edit</button>
-  <button onclick={() => app.newWorkflow()}>+ New</button>
+    use:help={{ id: "wfEdit", disabledReason: !canEdit ? "Select a workflow or click + New" : undefined }}>✎ Edit</button>
+  <button onclick={() => app.newWorkflow()} disabled={app.busy}
+    use:help={{ id: "wfNew", disabledReason: app.busy ? "A run is in progress" : undefined }}>+ New</button>
   <button onclick={() => app.importWorkflow()} disabled={!app.inTauri || app.busy}
-    title={app.busy ? "A run is in progress" : "Import a workflow from a .json file"}>Import…</button>
+    use:help={{ id: "wfImport", disabledReason: app.busy ? "A run is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}>Import…</button>
   <button onclick={openPrompt} disabled={!app.recorded || app.recorded.count === 0 || app.busy}
-    title={app.busy ? "A run is in progress" : !app.recorded || app.recorded.count === 0 ? "Record a session while sending CLI commands first" : "Save the recorded commands as a workflow"}>Save Recorded…</button>
+    use:help={{ id: "wfSaveRecorded", disabledReason: app.busy ? "A run is in progress" : !app.recorded || app.recorded.count === 0 ? "Record a session while sending CLI commands first" : undefined }}>Save Recorded…</button>
 
   <span class="sep"></span>
   <button onclick={() => app.runSelected("baseline")} disabled={!app.canRun}
-    title={runReason || "Run the workflow on the known-good board to capture a baseline"}>▶ Run on Good</button>
+    use:help={{ id: "runGood", disabledReason: runReason || undefined }}>▶ Run on Good</button>
   <button class="primary" onclick={() => app.runSelected("test")} disabled={!app.canRun}
-    title={runReason || "Run the workflow on the device under test and compare against the baseline"}>▶ Run Test (DUT)</button>
-  <button class="rec" onclick={() => app.stopRun()} disabled={!app.busy} title="Stop the running workflow">■ Stop</button>
+    use:help={{ id: "runTest", disabledReason: runReason || undefined }}>▶ Run Test (DUT)</button>
+  <button class="rec" onclick={() => app.stopRun()} disabled={app.run === null}
+    use:help={{ id: "stopRun", disabledReason: app.run === null ? "No workflow is currently running" : undefined }}>■ Stop</button>
 
   <span class="sep"></span>
-  <button onclick={() => app.showTrace()} disabled={app.lastTrace.length === 0}>Run Trace…</button>
-  <button onclick={() => app.exportReport()} disabled={!app.lastResult}>Export Report…</button>
+  <button onclick={() => app.showTrace()} disabled={app.lastTrace.length === 0}
+    use:help={{ id: "runTrace", disabledReason: app.lastTrace.length === 0 ? "Run a workflow first" : undefined }}>Run Trace…</button>
+  <button onclick={() => app.exportReport()} disabled={!app.lastResult}
+    use:help={{ id: "exportReport", disabledReason: !app.lastResult ? "Run ▶ Run Test (DUT) first" : undefined }}>Export Report…</button>
 
   <span class="pill chip {tone}" role="status" title={app.pill.text}>{app.pill.text}</span>
 </div>
