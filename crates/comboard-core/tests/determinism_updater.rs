@@ -264,3 +264,30 @@ mod run_script {
         assert!(!c.started());
     }
 }
+
+// ---------------------------------------------------------------- DET-DIFF-LOCK-1
+
+/// The `diff` / `diff_report` commands copy the logs out of the session (`snapshot().logs`) and diff
+/// them after releasing the lock; the result must be exactly what `Session::diff` / `diff_report` give.
+#[test]
+fn diffing_snapshot_logs_off_the_lock_matches_the_session_diff() {
+    use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
+    use comboard_core::dto::DiffView;
+    use comboard_core::session::{Session, Slot};
+    use comboard_core::workflow::store::WorkflowStore;
+
+    let dir = temp_dir("diff");
+    let mut s = Session::new(Box::new(comboard_core::demo::DemoPorts), WorkflowStore::new(dir.join("workflows.json")), true);
+    s.set_log(Slot::Good, "boot\nversion 1.0\r\nOK\n\n12:00:01 ready\n").unwrap();
+    s.set_log(Slot::Test, "boot\nversion 1.1\r\nok\n12:00:09 ready\nextra\n").unwrap();
+    for options in [
+        DiffOptions::default(),
+        DiffOptions { ignore_case: true, ignore_timestamps: true, ignore_blank_lines: true, diffs_only: true, context_lines: 0, ..DiffOptions::default() },
+    ] {
+        let logs = s.snapshot().logs;
+        let off_lock = DiffView::from_result(&compute_side_by_side_diff(&logs.good, &logs.test, &options));
+        assert_eq!(serde_json::to_value(&off_lock).unwrap(), serde_json::to_value(s.diff(&options)).unwrap());
+        assert_eq!(format_unified_diff(&logs.good, &logs.test, &options, GOOD_LABEL, TEST_LABEL), s.diff_report(&options));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
