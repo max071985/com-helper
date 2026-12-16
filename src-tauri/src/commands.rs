@@ -196,7 +196,16 @@ async fn stop_run(app: AppHandle) -> Res<()> {
 
 #[tauri::command]
 async fn reevaluate(app: AppHandle, options: DiffOptions) -> Res<Option<TestResultView>> {
-    on_state(app, move |_, state| Ok(state.session().reevaluate(&options))).await
+    on_state(app, move |_, state| {
+        // Snapshot under the session lock, diff without it (a long log must not stall the poll
+        // thread), then apply under it again. A stale outcome (a run started or finished, or a
+        // later re-evaluation won) is dropped and reported as None, which the UI ignores.
+        let Some(job) = state.session().reevaluate_snapshot() else { return Ok(None) };
+        let outcome = job.with_options(options).compute();
+        let view = outcome.view.clone();
+        Ok(state.session().apply_reevaluation(outcome).then_some(view))
+    })
+    .await
 }
 
 #[tauri::command]
