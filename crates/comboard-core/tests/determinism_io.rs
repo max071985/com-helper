@@ -292,6 +292,9 @@ fn stalled_write_does_not_prefix_the_next_command() {
     let err = r.session.send_command(Slot::Test, "reboot", r.now()).unwrap_err();
     assert!(err.starts_with(WRITE_TIMED_OUT), "{err}");
     assert!(r.session.snapshot().connected, "a stalled write keeps the link up");
+    // Still stalled: the flush itself times out, and the line stays marked dirty.
+    *r.board.stall_after.lock().unwrap() = Some(0);
+    assert!(r.session.send_command(Slot::Test, "status", r.now()).unwrap_err().starts_with(WRITE_TIMED_OUT));
     *r.board.stall_after.lock().unwrap() = None;
     r.session.send_command(Slot::Test, "status", r.now()).unwrap();
     assert_eq!(r.board.lines(), ["reb", "status"]);

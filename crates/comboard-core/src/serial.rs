@@ -617,7 +617,13 @@ impl SerialManager {
         if !dirty || line_ending.is_empty() {
             return Ok(false);
         }
-        self.write(line_ending.as_bytes())?;
+        if let Err(e) = self.write(line_ending.as_bytes()) {
+            // The partial command is still on the board: flush it before the next send.
+            if let Some(a) = lock(&self.active).as_ref() {
+                a.line_dirty.store(true, Ordering::SeqCst);
+            }
+            return Err(e);
+        }
         Ok(true)
     }
 
