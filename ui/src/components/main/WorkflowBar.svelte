@@ -63,7 +63,7 @@
     title={runReason || "Run the workflow on the known-good board to capture a baseline"}>▶ Run on Good</button>
   <button class="primary" onclick={() => app.runSelected("test")} disabled={!app.canRun}
     title={runReason || "Run the workflow on the device under test and compare against the baseline"}>▶ Run Test (DUT)</button>
-  <button class="rec" onclick={() => app.stopRun()} disabled={!app.busy} title="Stop the running workflow">■ Stop</button>
+  <button class="rec" onclick={() => app.stopRun()} disabled={app.run === null} title="Stop the running workflow">■ Stop</button>
 
   <span class="sep"></span>
   <button onclick={() => app.showTrace()} disabled={app.lastTrace.length === 0}>Run Trace…</button>

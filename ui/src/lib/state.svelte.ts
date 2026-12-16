@@ -129,7 +129,9 @@ class AppState {
   /** True from a Run click until the backend reports the run (blocks a second start). */
   starting = $state(false);
   /** The editor state a run was started from; its completion is only applied to that. */
-  private runOwner: { key: string | null; editingId: string | null; draft: boolean; name: string } | null = null;
+  private runOwner: { key: string | null; editingId: string | null; draft: boolean; name: string; eol: string } | null = null;
+  /** Full log of a baseline run of an unsaved workflow (draft or recorded session) and the steps it was captured with. */
+  private transientBaseline: { steps: WorkflowStep[]; log: string; eol: string } | null = null;
   private stepsSeq = 0;
   private lastWorkflowId: string | undefined;
 
@@ -152,7 +154,7 @@ class AppState {
 
   // ================================================================ derived
   get bothLogs(): boolean { return this.logs.good.count > 0 && this.logs.test.count > 0; }
-  get busy(): boolean { return this.run !== null; }
+  get busy(): boolean { return this.run !== null || this.starting; }
   get showAligned(): boolean {
     return this.diff !== null && this.diffFresh && this.capture === null && this.run === null && this.bothLogs;
   }
@@ -622,6 +624,7 @@ class AppState {
   loadKey(key: string | null): void {
     this.dirty = false;
     this.draft = false;
+    this.transientBaseline = null;
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
@@ -659,11 +662,12 @@ class AppState {
   }
 
   async newWorkflow(): Promise<void> {
-    if (this.run) return;
+    if (this.run || this.starting) return;
     if (!(await this.discardOk())) return;
     if (!this.draft) this.prevKey = this.selectedKey;
     this.draft = true;
     this.dirty = false;
+    this.transientBaseline = null;
     this.editingId = null;
     this.selectedKey = null;
     this.wfName = "New Custom Workflow";
@@ -702,9 +706,11 @@ class AppState {
     if (script && !(await api.scriptMatches(script, steps))) script = "";
     // The stored full log of a baseline run also holds output between steps (@sleep, every
     // @repeat pass), so keep it while the steps are unchanged; after edits only the join fits.
+    // An unsaved workflow keeps the full log of its last baseline run in the editor.
     const ex = this.existing();
-    const keptLog = ex && ex.known_good_log !== "" && ex.line_ending === this.wfLineEnding &&
-      sameSteps(ex.steps, steps) ? ex.known_good_log : null;
+    const base = ex ? { steps: ex.steps, log: ex.known_good_log, eol: ex.line_ending } : this.transientBaseline;
+    const keptLog = base && base.log !== "" && base.eol === this.wfLineEnding &&
+      sameSteps(base.steps, steps) ? base.log : null;
     return {
       id, name, description,
       line_ending: this.wfLineEnding,
@@ -732,7 +738,7 @@ class AppState {
 
   async saveCurrent(): Promise<Workflow | null> {
     // The baseline run of a saved workflow stores its run-start copy when it completes.
-    if (this.run) return null;
+    if (this.run || this.starting) return null;
     const name = this.wfName.trim();
     if (!name) { await this.alert("Please enter a workflow name.", "Missing Name"); return null; }
     if (this.editSteps.length === 0) {
@@ -780,11 +786,17 @@ class AppState {
   }
 
   async importWorkflow(): Promise<void> {
-    if (this.run) return;
+    if (this.run || this.starting) return;
     if (!(await this.discardOk())) return;
     try {
       const wf = await api.importWorkflow();
       if (!wf) return;
+      // An export of an unsaved workflow (older versions wrote "transient"): a baseline run of any
+      // draft would otherwise overwrite the imported workflow.
+      if (!wf.id || wf.id === "transient") {
+        wf.id = await api.newWorkflowId();
+        wf.created_at = nowIso();
+      }
       // Exports keep their id: saving would silently replace that workflow and its baseline.
       const clash = this.workflows.find((w) => w.id === wf.id);
       if (clash) {
@@ -812,6 +824,10 @@ class AppState {
     const wf = await this.buildForRun().catch(() => null);
     if (!wf) { await this.alert("Create or select a workflow first.", "Nothing to Export", "info"); return; }
     try {
+      // "transient" must not leave the app (see importWorkflow); the stamp tells copies apart on import.
+      const ex = this.existing();
+      if (!ex) wf.id = await api.newWorkflowId();
+      wf.updated_at = ex && !this.dirty ? ex.updated_at : nowIso();
       const stem = wf.name.replace(/[^\w.\- ]+/g, "_").trim().replace(/\s+/g, "_") || "workflow";
       await api.exportWorkflow(wf, `${stem}.json`);
     } catch (e) { await this.alert(`Could not export workflow:\n${errText(e)}`, "Export Failed", "error"); }
@@ -913,6 +929,19 @@ class AppState {
     this.selectedStep = t;
   }
 
+  /** Change the workflow's line ending; steps that pinned the old one (recorded steps) follow it. */
+  setWorkflowLineEnding(eol: string): void {
+    const prev = this.wfLineEnding;
+    if (eol === prev) return;
+    this.wfLineEnding = eol;
+    // "" is an @ctrl key's own (none); other values were chosen per step and stay.
+    if (prev !== "" && this.editSteps.some((s) => isCommand(s) && s.line_ending === prev)) {
+      this.setSteps(this.editSteps.map((s) => (isCommand(s) && s.line_ending === prev ? { ...s, line_ending: eol } : s)));
+    }
+    this.dirty = true;
+    this.lastResult = null;
+  }
+
   // ---- script editor
   async openScriptEditor(): Promise<void> {
     try {
@@ -959,7 +988,7 @@ class AppState {
     this.starting = true;
     let launched = false;
     try {
-      const owner = { key: this.selectedKey, editingId: this.editingId, draft: this.draft, name: "" };
+      const owner = { key: this.selectedKey, editingId: this.editingId, draft: this.draft, name: "", eol: "" };
       const wf = await this.buildForRun();
       if (!wf || wf.steps.length === 0) {
         await this.alert("Select or build a workflow with at least one command.", "No Commands", "info");
@@ -986,7 +1015,7 @@ class AppState {
       this.runMessage = "";
       this.lastTrace = [];
       this.setPill(`Running (${mode === "baseline" ? "Good" : "Test"})…`, "info");
-      this.runOwner = { ...owner, name: wf.name };
+      this.runOwner = { ...owner, name: wf.name, eol: wf.line_ending };
       await api.runWorkflow(wf, mode, $state.snapshot(this.diffOptions) as DiffOptions);
       launched = true;
     } catch (e) {
@@ -1029,7 +1058,8 @@ class AppState {
     }
     if (!mine) {
       const what = r.mode === "baseline" ? (r.aborted ? "Baseline aborted" : "Baseline captured") : "Test run finished";
-      this.setStatus(`${what} for '${owner?.name}' (not shown: the editor has another workflow open)`, "warn");
+      // The pill, not the status bar: the backend's idle status follows this event and would replace it.
+      this.setPill(`${what} for '${owner?.name}' (not shown: the editor has another workflow open)`, "warn");
       await this.refreshDiff();
       return;
     }
@@ -1042,6 +1072,11 @@ class AppState {
           // A transient workflow (draft or recorded session): the baseline exists only in the editor.
           this.setSteps(r.captured_steps);
           this.dirty = true;
+          this.transientBaseline = {
+            steps: r.captured_steps.map((s) => ({ ...s })),
+            log: r.captured_full_log,
+            eol: owner?.eol ?? this.wfLineEnding,
+          };
         }
         this.setPill(
           r.check_failures

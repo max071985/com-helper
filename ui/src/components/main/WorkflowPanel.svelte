@@ -154,8 +154,8 @@
         disabled={disabledEdit} />
       <input type="text" bind:value={app.wfDesc} oninput={() => (app.dirty = true)} class="desc" placeholder="Description" aria-label="Description"
         disabled={disabledEdit} />
-      <select bind:value={app.wfLineEnding} onchange={() => (app.dirty = true)} disabled={disabledEdit} aria-label="Line ending"
-        title="Line ending sent after each command of this workflow">
+      <select value={app.wfLineEnding} onchange={(e) => app.setWorkflowLineEnding(e.currentTarget.value)} disabled={disabledEdit}
+        aria-label="Line ending" title="Line ending sent after each command of this workflow">
         {#each LINE_ENDINGS as l (l.value)}<option value={l.value}>{l.label}</option>{/each}
       </select>
       <button class:primary={app.dirty} onclick={() => app.saveCurrent()} disabled={!app.inTauri || app.busy}>Save</button>
