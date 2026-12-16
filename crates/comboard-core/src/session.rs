@@ -805,6 +805,11 @@ impl Session {
 
     /// A copy of what re-evaluating the last test run needs (`None` if there is none). Each
     /// call takes a new ticket: of several re-evaluations in flight, the last requested wins.
+    ///
+    /// The job keeps the diff options of the result shown now: to apply new filters, call
+    /// [`ReevalJob::with_options`] before [`ReevalJob::compute`], i.e. `reevaluate_snapshot()`
+    /// (under the lock), `job.with_options(options).compute()` (off the lock),
+    /// `apply_reevaluation(outcome)` (under the lock).
     pub fn reevaluate_snapshot(&self) -> Option<ReevalJob> {
         let (workflow, record) = (self.last_tested.as_ref()?, self.last_record.as_ref()?);
         Some(ReevalJob {

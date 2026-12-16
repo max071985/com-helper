@@ -870,7 +870,10 @@ pub fn step_depths(steps: &[WorkflowStep]) -> Vec<usize> {
 /// What the script text of a step says about it: everything but the baseline, and of the
 /// line ending only whether the command is sent with none at all. The script shows that
 /// (`@ctrl c`), and a plain command line never means it, so a step that would silently be sent
-/// without Enter does not match a script that shows it as a plain command.
+/// without Enter does not match a script that shows it as a plain command. This is the one
+/// deliberate gap in the `format_script_text` round trip: a plain (non-control) command pinned
+/// to `line_ending: ""` (left by older recordings) has no script form, so
+/// `script_matches_steps(&format_script_text(steps, ..), steps)` is false for it.
 fn signature(step: &WorkflowStep) -> Value {
     let mut v = step.to_value();
     if let Some(m) = v.as_object_mut() {

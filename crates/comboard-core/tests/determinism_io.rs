@@ -25,6 +25,8 @@ struct Board {
     lines: Arc<Mutex<Vec<String>>>,
     /// `Some(n)`: accept `n` more bytes, then time out (flow control stalled).
     stall_after: Arc<Mutex<Option<usize>>>,
+    /// `Some(d)`: the next write blocks for `d` before the board takes the bytes.
+    write_delay: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Board {
@@ -70,6 +72,9 @@ struct Writer {
 
 impl Write for Writer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if let Some(delay) = self.board.write_delay.lock().unwrap().take() {
+            thread::sleep(delay);
+        }
         let mut data = data;
         if let Some(budget) = self.board.stall_after.lock().unwrap().as_mut() {
             if *budget == 0 {
@@ -288,6 +293,41 @@ fn recorded_wait_follows_arrival_time_not_poll_time() {
     let wait = r.session.snapshot().recorded.unwrap().steps[0].wait_ms;
     // Poll-time stamping would give about 400 + 250 ms.
     assert!(wait < 450, "{wait}");
+}
+
+/// `version` (the board replies at once) waiting for its reply with a 250 ms timeout.
+fn quick_reply_wf() -> Workflow {
+    let step = WorkflowStep { until: "\"FW v1.0\"".into(), timeout_ms: 250, ..WorkflowStep::command("version") };
+    Workflow::new(new_id(), "Quick", vec![step])
+}
+
+/// Start `wf` in Check mode and poll until its first command was written.
+fn start_check(r: &mut Rig, wf: Workflow) {
+    r.session.run_workflow(wf, RunMode::Check, DiffOptions::default(), r.now()).unwrap();
+    r.pump_until("first send", |s, _| s.snapshot().run.is_some_and(|run| run.step_index == 0));
+}
+
+#[test]
+fn step_timeout_counts_from_when_the_write_returned() {
+    let mut r = rig();
+    // The write blocks for longer than the whole timeout; the reply comes right after it.
+    *r.board.write_delay.lock().unwrap() = Some(Duration::from_millis(400));
+    start_check(&mut r, quick_reply_wf());
+    let done = r.run_to_completion();
+    let result = done.result.expect("check result");
+    assert!(result.passed, "{:?}\n{}", result.steps, result.trace.join("\n"));
+    assert!(result.steps[0].duration_ms < 250, "{:?}", result.steps[0]);
+}
+
+#[test]
+fn a_reply_polled_after_the_deadline_is_timed_by_its_arrival() {
+    let mut r = rig();
+    start_check(&mut r, quick_reply_wf());
+    // The reply arrives at once, but the next poll comes after the deadline.
+    thread::sleep(Duration::from_millis(500));
+    let done = r.run_to_completion();
+    let result = done.result.expect("check result");
+    assert!(result.passed, "{:?}\n{}", result.steps, result.trace.join("\n"));
 }
 
 #[test]

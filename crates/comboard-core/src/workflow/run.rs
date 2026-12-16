@@ -519,11 +519,11 @@ struct Exec {
     dirty: bool,
     /// An `@until` evaluation error was already written to the trace.
     until_error_logged: bool,
+    /// When `@until` was last evaluated and could not be (None once it evaluated again).
+    until_error_at: Option<f64>,
     /// `@until` steps only: (output length after the chunk, arrival time) of each chunk fed
     /// since the condition was last evaluated, to time a match by when its text arrived.
     chunks: Vec<(usize, f64)>,
-    /// The wait was given up because `@until` could not be evaluated and nothing could change that.
-    until_failed: bool,
 }
 
 /// Arrival time of the chunk that completed an `@until` match: bisects the `chunks` received
@@ -546,14 +546,10 @@ fn match_arrival(until: &Condition, output: &str, chunks: &[(usize, f64)], fallb
     chunks[hi].1
 }
 
-/// Whether an `@until` result that is an evaluation error ends the wait. `or` can still be
-/// decided by another term turning true; an `and` (or a single term) cannot become a match
-/// while the failing term keeps failing. A search that ran out of budget practically keeps doing
-/// so as text is appended (the budget only grows with each doubling of the output, by far less
-/// than catastrophic backtracking needs), so the wait is given up at the first error.
-fn until_error_is_final(until: &Condition) -> bool {
-    until.terms.len() <= 1 || until.joiner != "or"
-}
+/// While output keeps arriving, an `@until` that could not be evaluated (a regex that ran out
+/// of backtracking budget, which costs the whole budget every time) is re-checked at most this
+/// often. Once the output goes quiet or the deadline is reached it is always re-checked.
+const UNTIL_ERROR_RECHECK_MS: f64 = 1000.0;
 
 fn preview(text: &str, limit: usize) -> String {
     let flat = pytext::strip(&normalize_output(text)).replace('\n', " ⏎ ");
@@ -842,20 +838,39 @@ impl WorkflowRunner {
 
         let has_until = self.prog().until.contains_key(&idx);
         let timeout_ms = step.effective_timeout_ms();
+        let idle_ms = if step.idle_ms != 0 {
+            step.idle_ms
+        } else if has_until {
+            UNTIL_SETTLE_MS
+        } else {
+            0
+        };
+        let quiet = {
+            let ex = self.exec.as_ref().expect("exec");
+            (t - ex.last_data_at.unwrap_or(started_at)) * 1000.0 >= idle_ms as f64
+        };
         let mut until_error = None;
-        let mut until_failed = false;
         {
             let program = self.program.as_ref().expect("program");
             let ex = self.exec.as_mut().expect("exec");
             if let Some(until) = program.until.get(&idx) {
+                // A condition that could not be evaluated may still become evaluable (and true)
+                // with more output: it counts as no match and is re-checked, at a limited rate
+                // while output streams in. A skipped check only comes later: the chunks are
+                // kept, so a match is still timed by when its text arrived.
+                let due = ex.until_error_at.is_none_or(|at| {
+                    quiet || elapsed_ms >= timeout_ms as f64 || (t - at) * 1000.0 >= UNTIL_ERROR_RECHECK_MS
+                });
                 // Re-checked whenever output arrives, even after a match: later output can
                 // undo it (`not "ERROR"`, `value ... < n`, a `$` anchor) while the step is
                 // still settling.
-                if ex.dirty {
+                if ex.dirty && due {
                     let normalized = normalize_output(&ex.output);
                     ex.dirty = false;
                     let chunks = std::mem::take(&mut ex.chunks);
-                    match until.check(&normalized, false, true) {
+                    let checked = until.check(&normalized, false, true);
+                    ex.until_error_at = checked.is_err().then_some(t);
+                    match checked {
                         Ok(true) => {
                             // Timed by when the matching text arrived, not by this tick: a late
                             // poll must not turn a match before the deadline into a timeout.
@@ -866,8 +881,6 @@ impl WorkflowRunner {
                         Ok(false) => ex.match_at = None,
                         Err(e) => {
                             ex.match_at = None;
-                            until_failed = until_error_is_final(until);
-                            ex.until_failed = until_failed;
                             if !ex.until_error_logged {
                                 ex.until_error_logged = true;
                                 until_error = Some(e);
@@ -878,25 +891,12 @@ impl WorkflowRunner {
             }
         }
         if let Some(e) = until_error {
-            let what = if until_failed { "giving up the wait" } else { "counts as no match" };
-            self.log(t, &format!("  ⚠ step {} @until {}: {e} — {what}", idx + 1, step.until));
-        }
-        if until_failed {
-            return self.complete_command(t, true, "");
+            self.log(t, &format!("  ⚠ step {} @until {}: {e} — counts as no match", idx + 1, step.until));
         }
         let ex = self.exec.as_ref().expect("exec");
         // A match that arrived after the deadline is too late, however late this tick runs.
         let match_at = ex.match_at.filter(|&m| (m - started_at) * 1000.0 <= timeout_ms as f64);
         let matched = !has_until || match_at.is_some();
-        let idle_ms = if step.idle_ms != 0 {
-            step.idle_ms
-        } else if has_until {
-            UNTIL_SETTLE_MS
-        } else {
-            0
-        };
-        let quiet_from = ex.last_data_at.unwrap_or(started_at);
-        let quiet = (t - quiet_from) * 1000.0 >= idle_ms as f64;
         let elapsed_r = pytext::round_half_even(elapsed_ms);
 
         if matched && quiet {
@@ -972,14 +972,9 @@ impl WorkflowRunner {
                     format!("waiting for the output to go quiet for {quiet} ms")
                 }
             };
-            let (msg, what) = if ex.until_failed {
-                // Ended early: the condition could not be evaluated, and no output could change that.
-                (format!("Gave up after {} ms {waiting_for}", py_round_ms(t - ex.started_at).max(0)), "gave up")
-            } else {
-                (format!("Timed out after {} ms {waiting_for}", step.effective_timeout_ms()), "timed out")
-            };
+            let msg = format!("Timed out after {} ms {waiting_for}", step.effective_timeout_ms());
             if step.on_timeout == "continue" {
-                self.log(t, &format!("  ⏱ step {} {what} ({waiting_for}) — continuing (@on_timeout continue)", idx + 1));
+                self.log(t, &format!("  ⏱ step {} timed out ({waiting_for}) — continuing (@on_timeout continue)", idx + 1));
                 // Running out of time may be allowed; a condition that could not be evaluated is
                 // still an error, never silently read as an ordinary timeout.
                 if let Some(Err(e)) = &until_check {
@@ -1089,8 +1084,8 @@ impl WorkflowRunner {
                     match_at: None,
                     dirty: false,
                     until_error_logged: false,
+                    until_error_at: None,
                     chunks: Vec::new(),
-                    until_failed: false,
                 });
                 self.command_count += 1;
                 self.log(t, &format!("▶ step {}: send `{}` ({})", idx + 1, step_display_text(&step), describe_wait_long(&step)));

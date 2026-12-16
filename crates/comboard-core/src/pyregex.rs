@@ -12,10 +12,12 @@ use fancy_regex::{Regex, RegexBuilder};
 
 /// Backtracking budget of a search over up to `BASE_BACKTRACK_LIMIT / BACKTRACK_PER_BYTE` bytes.
 pub const BASE_BACKTRACK_LIMIT: usize = 1_000_000;
-/// Budget per byte of a longer haystack. A look-around or back-reference scan costs a few
-/// steps per byte, so ordinary patterns never run out; catastrophic backtracking (nested
-/// quantifiers) grows exponentially and still does.
-pub const BACKTRACK_PER_BYTE: usize = 50;
+/// Budget per byte of a longer haystack. A look-around or back-reference scan costs one to three
+/// steps per byte (measured: `(?<=FAULT )\d` 1, `(?<!no )error` 2, `(\w+) \1` 2.6), so ordinary
+/// patterns never run out; catastrophic backtracking (nested quantifiers) grows exponentially
+/// and still does. Kept low because such a pattern spends the whole budget on every check
+/// (about 26 ns per step in a release build: 26 ms at the base budget, 270 ms at 1 MB).
+pub const BACKTRACK_PER_BYTE: usize = 10;
 
 /// Rewrite a Python pattern into the equivalent fancy-regex pattern.
 ///
@@ -223,7 +225,7 @@ mod tests {
 
     #[test]
     fn budget_scales_with_the_output_so_long_scans_succeed() {
-        // A look-behind scan costs a few steps per byte: about 400 KB ran out of the old fixed
+        // A look-behind scan costs about one step per byte: 400 KB ran out of the old fixed
         // budget (200 000 steps), so the condition always failed on long boot logs.
         let big = format!("{}FAULT 7", "line ok\n".repeat(50_000));
         let re = ScaledRegex::new(r"(?<=FAULT )\d").unwrap();
@@ -234,8 +236,8 @@ mod tests {
     #[test]
     fn budget_is_a_pure_function_of_the_length() {
         assert_eq!(backtrack_limit_for(0), BASE_BACKTRACK_LIMIT);
-        assert_eq!(backtrack_limit_for(16_384), BASE_BACKTRACK_LIMIT);
-        assert_eq!(backtrack_limit_for(16_385), 32_768 * BACKTRACK_PER_BYTE);
+        assert_eq!(backtrack_limit_for(65_536), BASE_BACKTRACK_LIMIT);
+        assert_eq!(backtrack_limit_for(65_537), 131_072 * BACKTRACK_PER_BYTE);
         assert_eq!(backtrack_limit_for(400_000), 524_288 * BACKTRACK_PER_BYTE);
         assert_eq!(backtrack_limit_for(300_000), backtrack_limit_for(524_288));
         assert_eq!(backtrack_limit_for(usize::MAX), usize::MAX);

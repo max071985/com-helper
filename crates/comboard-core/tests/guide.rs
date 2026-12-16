@@ -149,7 +149,6 @@ const ENGINE_MESSAGES: &[&str] = &[
     "Timed out after {} ms",
     "settle cut short by timeout",
     "is too complex for {kb} KB of output",
-    "Gave up after {} ms",
 ];
 
 #[test]

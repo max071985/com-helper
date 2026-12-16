@@ -111,13 +111,41 @@ fn regex_error_fails_a_negated_expect() {
 }
 
 #[test]
-fn regex_error_in_until_ends_the_wait_with_an_error() {
-    let r = run(&format!("cmd\n@until {BAD}\n@timeout 5s"), &[(0.1, &evil("login: "))]);
+fn regex_error_in_until_counts_as_no_match_until_the_timeout() {
+    let r = run(&format!("cmd\n@until {BAD}\n@timeout 1s"), &[(0.1, &evil("login: "))]);
     let s = step(&r);
     let err = s.error.clone().unwrap_or_default();
-    assert!(err.starts_with(r#"Gave up after 110 ms waiting for regex "(\w+)+(?=\1)b" (regex"#), "{err}");
-    assert!(s.duration_ms < 5000, "no output can make it evaluable, so the step does not wait for the timeout");
-    assert_eq!(r.trace.iter().filter(|l| l.contains("⚠ step 1 @until") && l.contains("giving up the wait")).count(), 1, "{:?}", r.trace);
+    assert!(err.starts_with(r#"Timed out after 1000 ms waiting for regex "(\w+)+(?=\1)b" (regex"#), "{err}");
+    assert_eq!(r.trace.iter().filter(|l| l.contains("⚠ step 1 @until") && l.contains("counts as no match")).count(), 1, "{:?}", r.trace);
+}
+
+#[test]
+fn regex_error_on_a_partial_line_does_not_decide_the_wait() {
+    // Catastrophic backtracking on text that does not match yet; once the line is complete the
+    // same pattern matches at once. The verdict must not depend on where the reply was split.
+    let script = format!("cmd\n@until {BAD}\n@timeout 5s");
+    let a30 = "a".repeat(30);
+    let whole = run(&script, &[(0.1, &format!("{a30}bb\n"))]);
+    let split = run(&script, &[(0.1, &a30), (0.3, "bb\n")]);
+    assert!(whole.passed, "{:?}", whole.trace);
+    assert!(split.passed, "{:?}", split.trace);
+    assert!(split.trace.iter().any(|l| l.contains("counts as no match")), "{:?}", split.trace);
+}
+
+#[test]
+fn regex_error_rechecks_are_throttled_but_a_match_keeps_its_arrival_time() {
+    // While the board streams, a condition that errors is re-checked at most once a second, so
+    // the next check here only comes at the deadline; the match is still timed by its arrival.
+    let script = format!("cmd\n@until {BAD} or \"DONE\"\n@timeout 1s");
+    let mut chunks: Vec<(f64, String)> = vec![(0.1, evil("booting\n"))];
+    chunks.extend((1..18).map(|i| (0.1 + i as f64 * 0.05, if i == 8 { "DONE\n".to_string() } else { format!("line {i}\n") })));
+    let chunks: Vec<(f64, &str)> = chunks.iter().map(|(at, text)| (*at, text.as_str())).collect();
+    let r = run(&script, &chunks);
+    assert!(r.passed, "{:?}", r.trace);
+    assert!(r.trace.iter().any(|l| l.contains("(settle cut short by timeout)")), "{:?}", r.trace);
+    // DONE after the deadline is still a timeout.
+    let late: Vec<(f64, &str)> = vec![(0.1, chunks[0].1), (1.05, "DONE\n")];
+    assert!(!run(&script, &late).passed);
 }
 
 #[test]
@@ -217,4 +245,25 @@ fn aborting_before_the_first_step_executes_nothing() {
     assert!(r.step_results.iter().all(|s| s.skipped && s.error.is_none()), "{:?}", r.step_results);
     assert!(!r.trace.iter().any(|l| l.contains("send")), "{:?}", r.trace);
     assert!(!runner.is_running());
+}
+
+#[test]
+fn an_until_that_errors_is_rechecked_at_most_once_a_second_while_output_streams() {
+    let mut runner = start(&format!("cmd\n@until {BAD} or \"DONE\"\n@timeout 10s"));
+    runner.feed_output(&evil("booting\n"), 0.1);
+    assert_eq!(runner.tick(0.1).kind, ActionKind::Wait);
+    runner.feed_output("DONE\n", 0.2);
+    for i in 0..10 {
+        let t = 0.25 + i as f64 * 0.05;
+        runner.feed_output("more\n", t);
+        let action = runner.tick(t);
+        assert!(action.detail.starts_with("waiting for"), "re-checked at {t}: {action:?}");
+    }
+    // A second after the error: re-checked, and the match counts from when DONE arrived.
+    runner.feed_output("more\n", 1.1);
+    let action = runner.tick(1.1);
+    assert!(action.detail.starts_with("matched, collecting"), "{action:?}");
+    runner.feed_output("more\n", 2.15);
+    let s = finished(runner.tick(2.2));
+    assert!(s.passed, "{s:?}");
 }
