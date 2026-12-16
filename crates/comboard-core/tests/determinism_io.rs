@@ -423,11 +423,15 @@ fn recorded_steps_follow_the_workflow_line_ending() {
     r.session.configure_session("\n", true);
     r.session.send_command(Slot::Good, "status", r.now()).unwrap();
     r.pump_until("status reply", |s, _| s.snapshot().logs.good.contains("READY"));
+    // Sent with no line ending: a plain command is never pinned to that (the script would show
+    // a plain line that silently gets no Enter).
+    r.session.configure_session("", true);
+    r.session.send_command(Slot::Good, "version", r.now()).unwrap();
     r.session.toggle_capture(Slot::Good).unwrap();
     let recorded = r.session.snapshot().recorded.unwrap();
     assert_eq!(recorded.line_ending, "\r\n");
     let eols: Vec<Option<&str>> = recorded.steps.iter().map(|s| s.line_ending.as_deref()).collect();
-    assert_eq!(eols, [None, Some("\n")]);
+    assert_eq!(eols, [None, Some("\n"), None]);
 }
 
 #[test]
@@ -452,6 +456,8 @@ fn reevaluation_runs_off_the_session_and_stale_results_are_dropped() {
     assert!(r.session.apply_reevaluation(newer));
     assert!(!r.session.apply_reevaluation(older), "a later request was already applied");
     assert_eq!(r.session.reevaluate(&opts).as_ref(), r.session.snapshot().last_result.as_ref());
+    // Without new options a job re-evaluates with those of the current result.
+    assert_eq!(r.session.reevaluate_snapshot().unwrap().options, opts);
 
     // A run started meanwhile replaces the result the job was based on.
     let job = r.session.reevaluate_snapshot().expect("job");

@@ -261,7 +261,7 @@ impl GoodSource {
 pub struct ReevalJob {
     workflow: Workflow,
     record: RunRecord,
-    /// The diff options to evaluate with; [`DiffOptions::default`] unless set.
+    /// The diff options to evaluate with: those of the current last result unless set.
     pub options: DiffOptions,
     results_epoch: u64,
     ticket: u64,
@@ -278,7 +278,7 @@ impl ReevalJob {
     pub fn compute(self) -> ReevalOutcome {
         let result = evaluate_run(&self.workflow, &self.record, &self.options, true);
         let view = TestResultView::from(&result);
-        ReevalOutcome { result, view, results_epoch: self.results_epoch, ticket: self.ticket }
+        ReevalOutcome { result, view, options: self.options, results_epoch: self.results_epoch, ticket: self.ticket }
     }
 }
 
@@ -288,6 +288,7 @@ pub struct ReevalOutcome {
     result: WorkflowTestResult,
     /// What the UI shows for the new result.
     pub view: TestResultView,
+    options: DiffOptions,
     results_epoch: u64,
     ticket: u64,
 }
@@ -339,6 +340,8 @@ pub struct Session {
     reeval_tickets: AtomicU64,
     /// Ticket of the re-evaluation that produced the current last result (0 = none).
     reeval_applied: u64,
+    /// The diff options the last test result was evaluated with.
+    last_options: DiffOptions,
 }
 
 impl Session {
@@ -376,6 +379,7 @@ impl Session {
             results_epoch: 0,
             reeval_tickets: AtomicU64::new(0),
             reeval_applied: 0,
+            last_options: DiffOptions::default(),
         }
     }
 
@@ -680,6 +684,7 @@ impl Session {
         self.last_record = None;
         self.last_tested = None;
         self.results_epoch += 1;
+        self.last_options = options;
         self.last_trace.clear();
         match mode {
             RunMode::Baseline => {
@@ -805,7 +810,7 @@ impl Session {
         Some(ReevalJob {
             workflow: workflow.clone(),
             record: record.clone(),
-            options: DiffOptions::default(),
+            options: self.last_options,
             results_epoch: self.results_epoch,
             ticket: self.reeval_tickets.fetch_add(1, Ordering::Relaxed) + 1,
         })
@@ -819,6 +824,7 @@ impl Session {
             return false;
         }
         self.reeval_applied = outcome.ticket;
+        self.last_options = outcome.options;
         self.last_result = Some(outcome.result);
         true
     }

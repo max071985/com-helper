@@ -437,17 +437,20 @@ impl SessionRecorder {
     ///
     /// The recording's line ending becomes the workflow's (`RecordedSession::line_ending`), so a
     /// step sent with that same ending is left at `None`: changing the workflow's line ending
-    /// later then applies to it as well. Only a step sent with a different ending (the terminal's
-    /// setting changed mid-recording) is pinned, and a control character sent with no line
-    /// ending (`@ctrl c`) always keeps its `""`, so it never starts getting one.
+    /// later then applies to it as well. A step sent with another real ending (the terminal's
+    /// setting changed mid-recording) is pinned to it. "No line ending" is kept only for a
+    /// control character (shown as `@ctrl c`): a plain command is always shown as a plain line,
+    /// which never means "send without Enter", so it follows the workflow's line ending.
     ///
     /// Workflows recorded before this pinned every step. The UI handles those when the user
     /// changes a workflow's line ending: per-step values equal to the old workflow default on
     /// plain (non-`@ctrl`) command steps are rewritten too, so they follow the new setting.
     fn step_line_ending(&self, rec: &ActiveRecord) -> Option<String> {
         let le = rec.line_ending.as_deref()?;
-        let ctrl = le.is_empty() && ctrl_letter(&rec.command).is_some();
-        (le != self.default_line_ending || ctrl).then(|| le.to_string())
+        if le.is_empty() {
+            return ctrl_letter(&rec.command).map(|_| String::new());
+        }
+        (le != self.default_line_ending).then(|| le.to_string())
     }
 
     pub fn stop(&mut self) -> RecordedSession {
@@ -543,10 +546,11 @@ fn match_arrival(until: &Condition, output: &str, chunks: &[(usize, f64)], fallb
     chunks[hi].1
 }
 
-/// Whether more output could still change an `@until` result that is an evaluation error.
-/// `or` can still be decided by another term turning true; an `and` (or a single term) cannot
-/// become a match while the failing term keeps failing, and a regex that ran out of budget on
-/// some text keeps doing so as text is appended.
+/// Whether an `@until` result that is an evaluation error ends the wait. `or` can still be
+/// decided by another term turning true; an `and` (or a single term) cannot become a match
+/// while the failing term keeps failing. A search that ran out of budget practically keeps doing
+/// so as text is appended (the budget only grows with each doubling of the output, by far less
+/// than catastrophic backtracking needs), so the wait is given up at the first error.
 fn until_error_is_final(until: &Condition) -> bool {
     until.terms.len() <= 1 || until.joiner != "or"
 }
@@ -1350,5 +1354,21 @@ impl DryRunSession {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_ctrl_keys_keep_no_line_ending_and_plain_commands_follow_the_workflow() {
+        let mut rec = SessionRecorder::new("");
+        rec.start(None);
+        for (cmd, le) in [("\u{3}", ""), ("reboot", ""), ("status", "\r\n")] {
+            rec.record_command(cmd, Some(le), 0.0);
+        }
+        let eols: Vec<Option<String>> = rec.stop().steps.into_iter().map(|s| s.line_ending).collect();
+        assert_eq!(eols, [Some(String::new()), None, Some("\r\n".into())]);
     }
 }
