@@ -174,6 +174,16 @@ pub fn get_str(data: &Value, key: &str, default: &str) -> String {
     get(data, key).map_or_else(|| default.to_string(), py_str)
 }
 
+/// Like `get_str`, but a JSON `null` counts as a missing key. Use it for text fields
+/// (commands, baselines, notes), where Python's `str(None)` would turn the null into
+/// the literal text `"None"`.
+pub fn get_text(data: &Value, key: &str, default: &str) -> String {
+    match get(data, key) {
+        None | Some(Value::Null) => default.to_string(),
+        Some(v) => py_str(v),
+    }
+}
+
 /// `str(data.get(key) or default)`.
 pub fn get_str_or(data: &Value, key: &str, default: &str) -> String {
     match get(data, key) {
