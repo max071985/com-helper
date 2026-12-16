@@ -411,13 +411,23 @@ fn read_window(
     }
 }
 
+/// A probe that cannot be written (flow control holding the line: on Windows a write timeout
+/// comes back as 0 bytes written, which `write_all` reports as `WriteZero`) is skipped: the
+/// candidate then simply gets no reply, and detection moves on to the next rate.
 fn write_probe(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), String> {
     match writer.write_all(bytes) {
         Ok(()) => {
             let _ = writer.flush();
             Ok(())
         }
-        Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::WriteZero
+            ) =>
+        {
+            Ok(())
+        }
         Err(e) => Err(format!("Write failed ({e})")),
     }
 }
@@ -928,5 +938,39 @@ mod tests {
         assert_eq!(not_found, serde_json::json!({"status": "not_found", "tried": [115200]}));
         let cancelled = serde_json::to_value(AutoBaudOutcome::Cancelled { tried: vec![] }).unwrap();
         assert_eq!(cancelled, serde_json::json!({"status": "cancelled", "tried": []}));
+    }
+
+    #[test]
+    fn a_stalled_probe_write_moves_on_to_the_next_rate() {
+        struct Silent;
+        impl Read for Silent {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(1));
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+        // Flow control holding the line: Windows reports a write timeout as 0 bytes written.
+        struct Stalled;
+        impl Write for Stalled {
+            fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        struct StalledPorts;
+        impl PortOpener for StalledPorts {
+            fn open(&self, _config: &SerialConfig) -> Result<PortHalves, String> {
+                Ok(PortHalves { reader: Box::new(Silent), writer: Box::new(Stalled) })
+            }
+        }
+        let config = SerialConfig { port: "SIM".into(), ..SerialConfig::default() };
+        let mut probed = Vec::new();
+        let out = detect_baudrate(&StalledPorts, &config, "\r\n", &AUTO_BAUD_CANDIDATES, fast_timing(), &AtomicBool::new(false), |p| {
+            probed.push(p.baudrate)
+        });
+        assert!(matches!(out, Ok(AutoBaudOutcome::NotFound { .. })), "{out:?}");
+        assert_eq!(probed.len(), AUTO_BAUD_CANDIDATES.len());
     }
 }

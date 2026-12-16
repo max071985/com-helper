@@ -4,6 +4,7 @@
  * Uses `document.elementFromPoint` on pointermove so disabled controls (buttons,
  * inputs, selects) still show what they do and why they are unavailable.
  */
+import { untrack } from "svelte";
 import { HELP, type HelpEntry, type HelpId } from "./help";
 
 export type HelpArg =
@@ -194,7 +195,14 @@ class HelpTooltipState {
 export const helpTip = new HelpTooltipState();
 
 export function help(node: HTMLElement, arg: HelpArg) {
+  // Svelte runs an action's update inside a tracked effect, and call sites pass a fresh object
+  // every time: reading or writing `helpTip.active` there would make the effect depend on the
+  // card it refreshes and re-run forever. Keep the help state out of that effect.
   function apply(next: HelpArg) {
+    untrack(() => applyNow(next));
+  }
+
+  function applyNow(next: HelpArg) {
     const norm = normalize(next);
     if (!norm) {
       bindings.delete(node);
@@ -203,10 +211,12 @@ export function help(node: HTMLElement, arg: HelpArg) {
       helpTip.clearIfAnchor(node);
       return;
     }
+    const prev = bindings.get(node);
+    const changed = prev?.id !== norm.id || prev?.disabledReason !== norm.disabledReason;
     bindings.set(node, { id: norm.id, disabledReason: norm.disabledReason });
     node.dataset.help = norm.id;
     node.classList.toggle("has-help-cue", shouldShowCue(node, norm.label));
-    if (helpTip.active?.anchor === node) {
+    if (changed && helpTip.active?.anchor === node) {
       helpTip.refreshActive();
     }
   }

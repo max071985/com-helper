@@ -173,7 +173,11 @@ async fn auto_detect_baud(app: AppHandle, config: SerialConfig) -> Res<AutoBaudO
                 }
                 let winning = SerialConfig { baudrate, ..config };
                 state.with_session(&app, |s, now| -> Res<()> {
-                    s.connect(&winning, now)?;
+                    if let Err(e) = s.connect(&winning, now) {
+                        // Do not leave the last "trying N…" progress message showing as busy.
+                        s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error);
+                        return Err(e);
+                    }
                     s.set_status_message(
                         format!("Auto-detected {baudrate} baud — connected to {} @ {baudrate}", winning.port),
                         StatusTone::Ok,
