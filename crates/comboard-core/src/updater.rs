@@ -995,8 +995,8 @@ pub fn remove_update_backup(current_exe: &Path) -> io::Result<()> {
 /// * The backup is kept for the new version to delete when it starts (`remove_update_backup`).
 /// * Every exit path removes `cleanup_dir` and the script itself.
 ///
-/// System tools are called by their `%SystemRoot%\System32` path. `chcp` stays bare for parity with the
-/// Python goldens; the script runs with System32 as its working directory, which cmd searches first.
+/// System tools, `chcp.com` included, are called by their `%SystemRoot%\System32` path (`chcp` runs before
+/// `SYS` is set, so it spells the path out); the script also runs with System32 as its working directory.
 pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Path, cleanup_dir: Option<&Path>) -> Result<String, UpdateError> {
     if pid <= 0 {
         return err(format!("Invalid process ID for update script: {pid}"));
@@ -1016,7 +1016,7 @@ pub fn build_windows_update_script(pid: i64, source_exe: &Path, target_exe: &Pat
     }
     Ok([
         "@echo off\r\n".to_string(),
-        "chcp 65001 >nul\r\n".into(),
+        "\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul\r\n".into(),
         "setlocal\r\n".into(),
         format!("set \"PID={pid}\"\r\n"),
         format!("set \"SRC={src}\"\r\n"),

@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use comboard_core::diff::DiffOptions;
 use comboard_core::serial::{PortHalves, PortOpener, SerialConfig, WRITE_TIMED_OUT};
-use comboard_core::session::{RunComplete, Session, SessionEvent, Slot};
+use comboard_core::session::{RunComplete, Session, SessionEvent, Slot, TRANSIENT_ID};
+use comboard_core::{ReevalJob, ReevalOutcome};
 use comboard_core::workflow::store::WorkflowStore;
 use comboard_core::workflow::{RunMode, Workflow, WorkflowStep, new_id};
 
@@ -24,6 +25,8 @@ struct Board {
     lines: Arc<Mutex<Vec<String>>>,
     /// `Some(n)`: accept `n` more bytes, then time out (flow control stalled).
     stall_after: Arc<Mutex<Option<usize>>>,
+    /// `Some(d)`: the next write blocks for `d` before the board takes the bytes.
+    write_delay: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Board {
@@ -69,6 +72,9 @@ struct Writer {
 
 impl Write for Writer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if let Some(delay) = self.board.write_delay.lock().unwrap().take() {
+            thread::sleep(delay);
+        }
         let mut data = data;
         if let Some(budget) = self.board.stall_after.lock().unwrap().as_mut() {
             if *budget == 0 {
@@ -265,7 +271,11 @@ fn quiet_wait_is_capped_and_stop_aborts_it() {
         })
         .expect("run complete");
     assert!(done.aborted);
-    assert_eq!(done.result.unwrap().abort_reason, "Stopped by user");
+    let result = done.result.unwrap();
+    assert_eq!(result.abort_reason, "Stopped by user");
+    // Aborted before step 1 started: no step ran, so none failed.
+    assert!(result.steps.iter().all(|st| st.skipped && st.error.is_none()), "{:?}", result.steps);
+    assert!(!result.trace.iter().any(|l| l.contains("step 1: send")), "{:?}", result.trace);
     assert!(r.session.snapshot().run.is_none());
     assert_eq!(r.board.lines().len(), sent, "nothing was sent");
 }
@@ -283,6 +293,40 @@ fn recorded_wait_follows_arrival_time_not_poll_time() {
     let wait = r.session.snapshot().recorded.unwrap().steps[0].wait_ms;
     // Poll-time stamping would give about 400 + 250 ms.
     assert!(wait < 450, "{wait}");
+}
+
+/// `version` (the board replies at once) waiting for its reply with a 500 ms timeout.
+fn quick_reply_wf() -> Workflow {
+    let step = WorkflowStep { until: "\"FW v1.0\"".into(), timeout_ms: 500, ..WorkflowStep::command("version") };
+    Workflow::new(new_id(), "Quick", vec![step])
+}
+
+/// Start `wf` in Check mode and poll until its first command was written.
+fn start_check(r: &mut Rig, wf: Workflow) {
+    r.session.run_workflow(wf, RunMode::Check, DiffOptions::default(), r.now()).unwrap();
+    r.pump_until("first send", |s, _| s.snapshot().run.is_some_and(|run| run.step_index == 0));
+}
+
+#[test]
+fn step_timeout_counts_from_when_the_write_returned() {
+    let mut r = rig();
+    // The write blocks for longer than the whole timeout; the reply comes right after it.
+    *r.board.write_delay.lock().unwrap() = Some(Duration::from_millis(800));
+    start_check(&mut r, quick_reply_wf());
+    let done = r.run_to_completion();
+    let result = done.result.expect("check result");
+    assert!(result.passed, "{:?}\n{}", result.steps, result.trace.join("\n"));
+}
+
+#[test]
+fn a_reply_polled_after_the_deadline_is_timed_by_its_arrival() {
+    let mut r = rig();
+    start_check(&mut r, quick_reply_wf());
+    // The reply arrives at once, but the next poll comes after the deadline.
+    thread::sleep(Duration::from_millis(800));
+    let done = r.run_to_completion();
+    let result = done.result.expect("check result");
+    assert!(result.passed, "{:?}\n{}", result.steps, result.trace.join("\n"));
 }
 
 #[test]
@@ -363,4 +407,100 @@ fn test_run_without_baseline_drops_another_workflows_known_good_pane() {
     r.session.run_workflow(b, RunMode::Test, DiffOptions::default(), r.now()).unwrap();
     r.run_to_completion();
     assert_eq!(r.session.snapshot().logs.good, "reference\n");
+}
+
+#[test]
+fn unsaved_workflows_never_share_a_known_good_pane() {
+    let mut r = rig();
+    // Unsaved workflows all carry the UI's placeholder id.
+    let mut a = wf("A", &["version"]);
+    a.id = TRANSIENT_ID.into();
+    r.session.run_workflow(a, RunMode::Baseline, DiffOptions::default(), r.now()).unwrap();
+    r.run_to_completion();
+    assert!(r.session.snapshot().logs.good.contains("FW v1.0"));
+    let mut b = wf("B", &["status"]);
+    b.id = TRANSIENT_ID.into();
+    r.session.run_workflow(b, RunMode::Test, DiffOptions::default(), r.now()).unwrap();
+    assert_eq!(r.session.snapshot().logs.good, "", "A's output is not B's reference");
+    r.run_to_completion();
+
+    // A stopped Baseline run leaves partial output that is no one's reference, not even its own.
+    let c = wf("C", &["version"]);
+    r.session.run_workflow(c.clone(), RunMode::Baseline, DiffOptions::default(), r.now()).unwrap();
+    r.session.stop_run(r.now());
+    r.absorb();
+    r.session.set_log(Slot::Test, "").unwrap();
+    r.session.run_workflow(c, RunMode::Test, DiffOptions::default(), r.now()).unwrap();
+    assert_eq!(r.session.snapshot().logs.good, "");
+    r.run_to_completion();
+}
+
+#[test]
+fn baseline_that_cannot_be_saved_says_so() {
+    let mut r = rig();
+    let mut flow = wf("Boot", &["version"]);
+    r.store.upsert(&mut flow).unwrap();
+    // workflows.json can no longer be read (e.g. over the size limit): not a silent "not saved".
+    std::fs::remove_file(&r.store.path).unwrap();
+    std::fs::create_dir(&r.store.path).unwrap();
+    r.session.run_workflow(flow, RunMode::Baseline, DiffOptions::default(), r.now()).unwrap();
+    let done = r.run_to_completion();
+    assert!(done.captured_steps.is_some() && done.saved_workflow.is_none());
+    let status = r.session.snapshot().status;
+    assert!(status.text.starts_with("Baseline captured but could not be saved"), "{status:?}");
+    let _ = std::fs::remove_dir(&r.store.path);
+}
+
+#[test]
+fn recorded_steps_follow_the_workflow_line_ending() {
+    let mut r = rig();
+    r.session.configure_session("\r\n", true);
+    r.session.toggle_capture(Slot::Good).unwrap();
+    r.session.send_command(Slot::Good, "version", r.now()).unwrap();
+    r.pump_until("version reply", |s, _| s.snapshot().logs.good.contains("FW v1.0"));
+    // The terminal's line ending changed mid-recording: that step keeps what it was sent with.
+    r.session.configure_session("\n", true);
+    r.session.send_command(Slot::Good, "status", r.now()).unwrap();
+    r.pump_until("status reply", |s, _| s.snapshot().logs.good.contains("READY"));
+    // Sent with no line ending: a plain command is never pinned to that (the script would show
+    // a plain line that silently gets no Enter).
+    r.session.configure_session("", true);
+    r.session.send_command(Slot::Good, "version", r.now()).unwrap();
+    r.session.toggle_capture(Slot::Good).unwrap();
+    let recorded = r.session.snapshot().recorded.unwrap();
+    assert_eq!(recorded.line_ending, "\r\n");
+    let eols: Vec<Option<&str>> = recorded.steps.iter().map(|s| s.line_ending.as_deref()).collect();
+    assert_eq!(eols, [None, Some("\n"), None]);
+}
+
+#[test]
+fn reevaluation_runs_off_the_session_and_stale_results_are_dropped() {
+    fn assert_send<T: Send + 'static>() {}
+    assert_send::<ReevalJob>();
+    assert_send::<ReevalOutcome>();
+
+    let mut r = rig();
+    let mut flow = wf("Smoke", &["version"]);
+    flow.steps[0].expected_output = "FW v1.0".into();
+    flow.steps[0].has_baseline = Some(true);
+    r.session.run_workflow(flow.clone(), RunMode::Test, DiffOptions::default(), r.now()).unwrap();
+    r.run_to_completion();
+    assert!(r.session.snapshot().last_result.is_some());
+
+    let opts = DiffOptions { ignore_case: true, ..DiffOptions::default() };
+    let older = r.session.reevaluate_snapshot().expect("job").with_options(opts);
+    let newer = r.session.reevaluate_snapshot().expect("job").with_options(opts);
+    let (older, newer) = (older.compute(), newer.compute());
+    assert_eq!(older.view, newer.view);
+    assert!(r.session.apply_reevaluation(newer));
+    assert!(!r.session.apply_reevaluation(older), "a later request was already applied");
+    assert_eq!(r.session.reevaluate(&opts).as_ref(), r.session.snapshot().last_result.as_ref());
+    // Without new options a job re-evaluates with those of the current result.
+    assert_eq!(r.session.reevaluate_snapshot().unwrap().options, opts);
+
+    // A run started meanwhile replaces the result the job was based on.
+    let job = r.session.reevaluate_snapshot().expect("job");
+    r.session.run_workflow(flow, RunMode::Test, DiffOptions::default(), r.now()).unwrap();
+    r.run_to_completion();
+    assert!(!r.session.apply_reevaluation(job.compute()));
 }

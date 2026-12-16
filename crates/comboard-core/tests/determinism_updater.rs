@@ -269,9 +269,10 @@ mod run_script {
 
 /// The `diff` / `diff_report` commands copy the logs out of the session (`snapshot().logs`) and diff
 /// them after releasing the lock; the result must be exactly what `Session::diff` / `diff_report` give.
+/// The export uses `format_normalized_diff` (COR-DIFF-EXPORT), so its body agrees with the verdict.
 #[test]
 fn diffing_snapshot_logs_off_the_lock_matches_the_session_diff() {
-    use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
+    use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
     use comboard_core::dto::DiffView;
     use comboard_core::session::{Session, Slot};
     use comboard_core::workflow::store::WorkflowStore;
@@ -287,7 +288,7 @@ fn diffing_snapshot_logs_off_the_lock_matches_the_session_diff() {
         let logs = s.snapshot().logs;
         let off_lock = DiffView::from_result(&compute_side_by_side_diff(&logs.good, &logs.test, &options));
         assert_eq!(serde_json::to_value(&off_lock).unwrap(), serde_json::to_value(s.diff(&options)).unwrap());
-        assert_eq!(format_unified_diff(&logs.good, &logs.test, &options, GOOD_LABEL, TEST_LABEL), s.diff_report(&options));
+        assert_eq!(format_normalized_diff(&logs.good, &logs.test, &options, GOOD_LABEL, TEST_LABEL), s.diff_report(&options));
     }
     let _ = std::fs::remove_dir_all(dir);
 }

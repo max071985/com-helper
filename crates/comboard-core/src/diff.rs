@@ -465,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn normalized_report_ignores_ansi_only_changes_like_the_verdict() {
+    fn normalized_report_shows_ansi_only_changes_when_strip_ansi_is_off() {
         // A step that fails only on colour codes when strip_ansi is off must show the change.
         let opts = DiffOptions { strip_ansi: false, ..DiffOptions::default() };
         let report = format_normalized_diff("ok\n", "\x1b[32mok\x1b[0m\n", &opts, "A", "B");

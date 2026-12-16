@@ -120,7 +120,8 @@ fn message_text(text: &str) -> String {
     }
 }
 
-fn ctrl_letter(command: &str) -> Option<char> {
+/// The letter of `@ctrl <letter>` for a one-character control command.
+pub(super) fn ctrl_letter(command: &str) -> Option<char> {
     let mut it = command.chars();
     match (it.next(), it.next()) {
         (Some(c), None) if (0..=31).contains(&(c as u32)) => char::from_u32(c as u32 + 64).map(|l| l.to_ascii_lowercase()),
@@ -866,11 +867,21 @@ pub fn step_depths(steps: &[WorkflowStep]) -> Vec<usize> {
     depths
 }
 
+/// What the script text of a step says about it: everything but the baseline, and of the
+/// line ending only whether the command is sent with none at all. The script shows that
+/// (`@ctrl c`), and a plain command line never means it, so a step that would silently be sent
+/// without Enter does not match a script that shows it as a plain command. This is the one
+/// deliberate gap in the `format_script_text` round trip: a plain (non-control) command pinned
+/// to `line_ending: ""` (left by older recordings) has no script form, so
+/// `script_matches_steps(&format_script_text(steps, ..), steps)` is false for it.
 fn signature(step: &WorkflowStep) -> Value {
     let mut v = step.to_value();
     if let Some(m) = v.as_object_mut() {
         for key in ["expected_output", "has_baseline", "line_ending"] {
             m.shift_remove(key);
+        }
+        if step.line_ending.as_deref() == Some("") {
+            m.insert("no_line_ending".into(), Value::Bool(true));
         }
     }
     v
@@ -879,9 +890,14 @@ fn signature(step: &WorkflowStep) -> Value {
 /// True if `script_text` parses to exactly `steps` (ignoring baselines).
 pub fn script_matches_steps(script_text: &str, steps: &[WorkflowStep]) -> bool {
     match parse_script(script_text) {
-        Ok(parsed) => parsed.len() == steps.len() && parsed.iter().zip(steps).all(|(a, b)| signature(a) == signature(b)),
+        Ok(parsed) => same_steps_ignoring_baselines(&parsed, steps),
         Err(_) => false,
     }
+}
+
+/// True if both step lists are the same script, ignoring baselines (as [`script_matches_steps`]).
+pub fn same_steps_ignoring_baselines(a: &[WorkflowStep], b: &[WorkflowStep]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| signature(x) == signature(y))
 }
 
 /// Copy expected outputs from old steps onto edited steps whose command is unchanged.
@@ -908,7 +924,9 @@ pub fn carry_over_baselines(old_steps: &[WorkflowStep], new_steps: &mut [Workflo
             let new = &mut new_steps[new_idx[nj]];
             new.expected_output = old.expected_output.clone();
             new.has_baseline = old.has_baseline;
-            if new.line_ending.is_none() {
+            // A step the script shows as a plain command must not inherit "send no line
+            // ending" (an edited `@ctrl` step, or one pinned that way): `@ctrl` sets it itself.
+            if new.line_ending.is_none() && old.line_ending.as_deref() != Some("") {
                 new.line_ending = old.line_ending.clone();
             }
         }

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::model::*;
 use super::script::*;
-use crate::conditions::normalize_output;
+use crate::conditions::{Condition, normalize_output};
 use crate::diff::{DiffOptions, DiffResult, compute_side_by_side_diff, format_unified_diff, split_log_lines};
 use crate::pytext;
 
@@ -433,6 +433,26 @@ impl SessionRecorder {
         raw.clamp(MIN_RECORDED_WAIT_MS, MAX_RECORDED_WAIT_MS)
     }
 
+    /// The line ending a recorded step keeps for itself (`None` = follow the workflow's).
+    ///
+    /// The recording's line ending becomes the workflow's (`RecordedSession::line_ending`), so a
+    /// step sent with that same ending is left at `None`: changing the workflow's line ending
+    /// later then applies to it as well. A step sent with another real ending (the terminal's
+    /// setting changed mid-recording) is pinned to it. "No line ending" is kept only for a
+    /// control character (shown as `@ctrl c`): a plain command is always shown as a plain line,
+    /// which never means "send without Enter", so it follows the workflow's line ending.
+    ///
+    /// Workflows recorded before this pinned every step. The UI handles those when the user
+    /// changes a workflow's line ending: per-step values equal to the old workflow default on
+    /// plain (non-`@ctrl`) command steps are rewritten too, so they follow the new setting.
+    fn step_line_ending(&self, rec: &ActiveRecord) -> Option<String> {
+        let le = rec.line_ending.as_deref()?;
+        if le.is_empty() {
+            return ctrl_letter(&rec.command).map(|_| String::new());
+        }
+        (le != self.default_line_ending).then(|| le.to_string())
+    }
+
     pub fn stop(&mut self) -> RecordedSession {
         self.recording = false;
         let steps = self
@@ -442,7 +462,7 @@ impl SessionRecorder {
                 command: r.command.clone(),
                 wait_ms: Self::wait_ms(r),
                 expected_output: r.output.clone(),
-                line_ending: r.line_ending.clone(),
+                line_ending: self.step_line_ending(r),
                 has_baseline: Some(true),
                 ..WorkflowStep::default()
             })
@@ -499,7 +519,37 @@ struct Exec {
     dirty: bool,
     /// An `@until` evaluation error was already written to the trace.
     until_error_logged: bool,
+    /// When `@until` was last evaluated and could not be (None once it evaluated again).
+    until_error_at: Option<f64>,
+    /// `@until` steps only: (output length after the chunk, arrival time) of each chunk fed
+    /// since the condition was last evaluated, to time a match by when its text arrived.
+    chunks: Vec<(usize, f64)>,
 }
+
+/// Arrival time of the chunk that completed an `@until` match: bisects the `chunks` received
+/// since the condition was last evaluated as not matching (the whole `output` matches). For
+/// conditions that stay true once true (text, most regexes) this is the first chunk with which
+/// it holds, so a late poll does not move the match later; for others it is a chunk at which the
+/// condition turned true. A pure function of the chunks, so it does not depend on poll timing.
+fn match_arrival(until: &Condition, output: &str, chunks: &[(usize, f64)], fallback: f64) -> f64 {
+    let Some(mut hi) = chunks.len().checked_sub(1) else { return fallback };
+    let mut lo = 0;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let prefix = normalize_output(&output[..chunks[mid].0]);
+        if matches!(until.check(&prefix, false, true), Ok(true)) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    chunks[hi].1
+}
+
+/// An `@until` that could not be evaluated (a regex that ran out of backtracking budget, which
+/// costs the whole budget every time) is re-checked on new output at most this often while the
+/// output streams, and always once it goes quiet and at the deadline.
+const UNTIL_ERROR_RECHECK_MS: f64 = 1000.0;
 
 fn preview(text: &str, limit: usize) -> String {
     let flat = pytext::strip(&normalize_output(text)).replace('\n', " ⏎ ");
@@ -653,6 +703,9 @@ impl WorkflowRunner {
         if let (Some(m), 0) = (ex.match_at, step.idle_ms) {
             times.push(m + UNTIL_SETTLE_MAX_MS as f64 / 1000.0);
         }
+        if let (Some(at), true) = (ex.until_error_at, ex.dirty) {
+            times.push(at + UNTIL_ERROR_RECHECK_MS / 1000.0);
+        }
         times.into_iter().reduce(f64::min)
     }
 
@@ -669,6 +722,33 @@ impl WorkflowRunner {
     }
 
     pub fn start(&mut self, workflow: Workflow, mode: RunMode, options: DiffOptions, now: f64) -> Result<RunnerAction, StartError> {
+        self.init(workflow, mode, options, now)?;
+        Ok(self.advance(now))
+    }
+
+    /// Start a run and abort it at once, before its first step: e.g. stopped while the host
+    /// still waited for the line to go quiet. Nothing is executed or sent and no step gets an
+    /// error; the run completes as aborted with `reason`, like [`WorkflowRunner::abort`].
+    pub fn start_aborted(&mut self, workflow: Workflow, mode: RunMode, options: DiffOptions, reason: &str, now: f64) -> Result<RunnerAction, StartError> {
+        self.init(workflow, mode, options, now)?;
+        self.log(now, &format!("■ Aborted before step 1: {reason}"));
+        Ok(self.finish(now, true, reason))
+    }
+
+    /// The current step's command actually went out at `now`. Writing can block (flow control,
+    /// a read pending on the same port handle), so the host calls this once the write returned
+    /// and the step's wait (fixed wait, idle, timeout) is measured from here, not from when the
+    /// runner asked for the send. Never moves the start earlier.
+    pub fn mark_sent(&mut self, now: f64) {
+        if self.phase != Phase::Command {
+            return;
+        }
+        if let Some(ex) = self.exec.as_mut() {
+            ex.started_at = ex.started_at.max(now);
+        }
+    }
+
+    fn init(&mut self, workflow: Workflow, mode: RunMode, options: DiffOptions, now: f64) -> Result<(), StartError> {
         if workflow.steps.is_empty() {
             return Err(StartError::NoSteps);
         }
@@ -687,7 +767,7 @@ impl WorkflowRunner {
         self.executed = vec![false; n];
         self.run_started_at = now;
         self.log(now, &format!("Run started ({}) — {summary}", mode.as_str()));
-        Ok(self.advance(now))
+        Ok(())
     }
 
     pub fn feed_output(&mut self, chunk: &str, now: f64) {
@@ -700,6 +780,9 @@ impl WorkflowRunner {
                 ex.output.push_str(chunk);
                 ex.last_data_at = Some(now);
                 ex.dirty = true;
+                if self.program.as_ref().is_some_and(|p| p.until.contains_key(&ex.step_index)) {
+                    ex.chunks.push((ex.output.len(), now));
+                }
             }
         }
     }
@@ -757,20 +840,49 @@ impl WorkflowRunner {
         }
 
         let has_until = self.prog().until.contains_key(&idx);
+        let timeout_ms = step.effective_timeout_ms();
+        let idle_ms = if step.idle_ms != 0 {
+            step.idle_ms
+        } else if has_until {
+            UNTIL_SETTLE_MS
+        } else {
+            0
+        };
+        let quiet = {
+            let ex = self.exec.as_ref().expect("exec");
+            (t - ex.last_data_at.unwrap_or(started_at)) * 1000.0 >= idle_ms as f64
+        };
         let mut until_error = None;
         {
             let program = self.program.as_ref().expect("program");
             let ex = self.exec.as_mut().expect("exec");
             if let Some(until) = program.until.get(&idx) {
+                // A condition that could not be evaluated may still become evaluable (and true)
+                // with more output: it counts as no match and is re-checked, at a limited rate.
+                // A deferred check only comes later: the chunks are kept, so a match is still
+                // timed by when its text arrived. It is always due when the step could otherwise
+                // end (output went quiet, or the deadline): which tick happened to see a partial
+                // line must never decide where a step ends.
+                let due = quiet
+                    || ex.until_error_at.is_none_or(|at| {
+                        elapsed_ms >= timeout_ms as f64 || (t - at) * 1000.0 >= UNTIL_ERROR_RECHECK_MS
+                    });
                 // Re-checked whenever output arrives, even after a match: later output can
-                // undo it (`not "ERROR"`, `value ... < n`, a `$` anchor), and the verdict
-                // must not depend on how the board's bytes were split into chunks.
-                if ex.dirty {
+                // undo it (`not "ERROR"`, `value ... < n`, a `$` anchor) while the step is
+                // still settling.
+                if ex.dirty && due {
                     let normalized = normalize_output(&ex.output);
                     ex.dirty = false;
-                    match until.check(&normalized, false, true) {
+                    let chunks = std::mem::take(&mut ex.chunks);
+                    let checked = until.check(&normalized, false, true);
+                    ex.until_error_at = checked.is_err().then_some(t);
+                    match checked {
                         Ok(true) => {
-                            ex.match_at.get_or_insert(t);
+                            // Timed by when the matching text arrived, not by this tick: a late
+                            // poll must not turn a match before the deadline into a timeout.
+                            if ex.match_at.is_none() {
+                                ex.match_at = Some(match_arrival(until, &ex.output, &chunks, t));
+                            }
                         }
                         Ok(false) => ex.match_at = None,
                         Err(e) => {
@@ -788,17 +900,9 @@ impl WorkflowRunner {
             self.log(t, &format!("  ⚠ step {} @until {}: {e} — counts as no match", idx + 1, step.until));
         }
         let ex = self.exec.as_ref().expect("exec");
-        let match_at = ex.match_at;
+        // A match that arrived after the deadline is too late, however late this tick runs.
+        let match_at = ex.match_at.filter(|&m| (m - started_at) * 1000.0 <= timeout_ms as f64);
         let matched = !has_until || match_at.is_some();
-        let idle_ms = if step.idle_ms != 0 {
-            step.idle_ms
-        } else if has_until {
-            UNTIL_SETTLE_MS
-        } else {
-            0
-        };
-        let quiet_from = ex.last_data_at.unwrap_or(started_at);
-        let quiet = (t - quiet_from) * 1000.0 >= idle_ms as f64;
         let elapsed_r = pytext::round_half_even(elapsed_ms);
 
         if matched && quiet {
@@ -817,7 +921,6 @@ impl WorkflowRunner {
                 }
             }
         }
-        let timeout_ms = step.effective_timeout_ms();
         if elapsed_ms >= timeout_ms as f64 {
             return self.complete_command(t, true, "");
         }
@@ -843,7 +946,8 @@ impl WorkflowRunner {
         // buffer a tick last saw; a match needs output to have arrived (`not "X"` must not
         // match the empty buffer).
         let until_check = self.prog().until.get(&idx).map(|c| c.check(&normalized, false, true));
-        let until_matched = ex.match_at.is_some() && matches!(until_check, Some(Ok(true)));
+        let in_time = ex.match_at.is_some_and(|m| (m - ex.started_at) * 1000.0 <= step.effective_timeout_ms() as f64);
+        let until_matched = in_time && matches!(until_check, Some(Ok(true)));
         debug_assert!(timed_out || until_check.is_none() || until_matched, "step {idx} completed without its @until match");
         let mut timed_out = timed_out;
         let mut how = how.to_string();
@@ -877,6 +981,13 @@ impl WorkflowRunner {
             let msg = format!("Timed out after {} ms {waiting_for}", step.effective_timeout_ms());
             if step.on_timeout == "continue" {
                 self.log(t, &format!("  ⏱ step {} timed out ({waiting_for}) — continuing (@on_timeout continue)", idx + 1));
+                // Running out of time may be allowed; a condition that could not be evaluated is
+                // still an error, never silently read as an ordinary timeout.
+                if let Some(Err(e)) = &until_check {
+                    let err = format!("@until {} could not be evaluated: {e}", step.until);
+                    self.log(t, &format!("  ✗ step {} {err}", idx + 1));
+                    errors.push(err);
+                }
             } else {
                 self.log(t, &format!("  ✗ step {} {msg}", idx + 1));
                 errors.push(msg);
@@ -979,6 +1090,8 @@ impl WorkflowRunner {
                     match_at: None,
                     dirty: false,
                     until_error_logged: false,
+                    until_error_at: None,
+                    chunks: Vec::new(),
                 });
                 self.command_count += 1;
                 self.log(t, &format!("▶ step {}: send `{}` ({})", idx + 1, step_display_text(&step), describe_wait_long(&step)));
@@ -1242,5 +1355,21 @@ impl DryRunSession {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_ctrl_keys_keep_no_line_ending_and_plain_commands_follow_the_workflow() {
+        let mut rec = SessionRecorder::new("");
+        rec.start(None);
+        for (cmd, le) in [("\u{3}", ""), ("reboot", ""), ("status", "\r\n")] {
+            rec.record_command(cmd, Some(le), 0.0);
+        }
+        let eols: Vec<Option<String>> = rec.stop().steps.into_iter().map(|s| s.line_ending).collect();
+        assert_eq!(eols, [Some(String::new()), None, Some("\r\n".into())]);
     }
 }
