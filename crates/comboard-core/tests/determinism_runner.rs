@@ -267,3 +267,40 @@ fn an_until_that_errors_is_rechecked_at_most_once_a_second_while_output_streams(
     let s = finished(runner.tick(2.2));
     assert!(s.passed, "{s:?}");
 }
+
+/// Feed `chunks` (seconds, text) and tick at `ticks` until the run completes; returns each
+/// step's output, duration and verdict.
+fn drive(script: &str, chunks: &[(f64, &str)], ticks: &[f64]) -> String {
+    let mut runner = WorkflowRunner::new();
+    let wf = Workflow::new("t", "timing", parse_script(script).unwrap());
+    assert_eq!(runner.start(wf, RunMode::Check, DiffOptions::default(), 0.0).unwrap().kind, ActionKind::Send);
+    let mut next = 0;
+    for &t in ticks {
+        while next < chunks.len() && chunks[next].0 <= t {
+            runner.feed_output(chunks[next].1, chunks[next].0);
+            next += 1;
+        }
+        let action = runner.tick(t);
+        if action.kind == ActionKind::Complete {
+            let record = action.record.unwrap();
+            let verdicts: Vec<_> = action.result.unwrap().step_results.iter().map(|s| (s.passed, s.error.clone())).collect();
+            return format!("{:?} {:?} {verdicts:?}", record.outputs, record.durations);
+        }
+    }
+    panic!("run did not finish");
+}
+
+#[test]
+fn a_tick_that_saw_an_erroring_partial_line_does_not_move_step_boundaries() {
+    // The pattern backtracks out of budget on the bare a's and matches once "bb" arrives. A
+    // tick that happened to see only the a's must not defer the next check past the quiet
+    // window: step 1 ends at match + settle either way, and LATE belongs to step 2.
+    let script = format!("cmd\n@until {BAD}\n@timeout 5s\nnext\n@until \"LATE\"\n@timeout 1s");
+    let a30 = "a".repeat(30);
+    let chunks = [(0.1, a30.as_str()), (0.15, "bb\n"), (0.6, "LATE\n")];
+    let every: Vec<f64> = (1..200).map(|i| i as f64 * 0.05).collect();
+    let skipping: Vec<f64> = every.iter().copied().filter(|&t| !(t > 0.06 && t < 0.19)).collect();
+    let a = drive(&script, &chunks, &every);
+    assert_eq!(a, drive(&script, &chunks, &skipping));
+    assert!(a.contains("LATE") && !a.contains("bb\\nLATE"), "{a}");
+}
