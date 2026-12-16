@@ -304,3 +304,24 @@ fn a_tick_that_saw_an_erroring_partial_line_does_not_move_step_boundaries() {
     assert_eq!(a, drive(&script, &chunks, &skipping));
     assert!(a.contains("LATE") && !a.contains("bb\\nLATE"), "{a}");
 }
+
+#[test]
+fn an_idle_that_went_quiet_after_the_deadline_is_a_timeout_however_late_the_poll() {
+    // Output at 0.1, 0.4 and 0.7 s; quiet for 500 ms only at 1.2 s, after the 1 s deadline. A
+    // tick at the deadline times out; a poll that only comes at 1.4 s must time out too.
+    let script = "cmd\n@idle 500\n@timeout 1s";
+    let chunks = [(0.1, "boot\n"), (0.4, "more\n"), (0.7, "last\n")];
+    let every: Vec<f64> = (1..60).map(|i| i as f64 * 0.05).collect();
+    let late: Vec<f64> = every.iter().copied().filter(|&t| !(t > 0.71 && t < 1.39)).collect();
+    for ticks in [&every, &late] {
+        let r = drive(script, &chunks, ticks);
+        assert!(r.contains("(false, Some(\"Timed out after 1000 ms"), "{r}");
+    }
+    // Quiet in time (0.4 s + 500 ms = 0.9 s) passes, polled late or not.
+    let chunks = [(0.1, "boot\n"), (0.4, "done\n")];
+    let late: Vec<f64> = every.iter().copied().filter(|&t| !(t > 0.41 && t < 1.39)).collect();
+    for ticks in [&every, &late] {
+        let r = drive(script, &chunks, ticks);
+        assert!(r.contains("(true, None)"), "{r}");
+    }
+}

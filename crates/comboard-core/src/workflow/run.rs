@@ -848,10 +848,14 @@ impl WorkflowRunner {
         } else {
             0
         };
-        let quiet = {
-            let ex = self.exec.as_ref().expect("exec");
-            (t - ex.last_data_at.unwrap_or(started_at)) * 1000.0 >= idle_ms as f64
-        };
+        // When the output went (or will go) quiet: from the arrival of the last chunk, not from
+        // this tick.
+        let quiet_from = self.exec.as_ref().expect("exec").last_data_at.unwrap_or(started_at);
+        let quiet = (t - quiet_from) * 1000.0 >= idle_ms as f64;
+        // An explicit @idle that only went quiet after the deadline is a timeout, however late
+        // this tick runs (the settle after an @until match is different: a deadline inside it
+        // still counts as a match).
+        let quiet_in_time = step.idle_ms == 0 || (quiet_from - started_at) * 1000.0 + idle_ms as f64 <= timeout_ms as f64;
         let mut until_error = None;
         {
             let program = self.program.as_ref().expect("program");
@@ -905,7 +909,7 @@ impl WorkflowRunner {
         let matched = !has_until || match_at.is_some();
         let elapsed_r = pytext::round_half_even(elapsed_ms);
 
-        if matched && quiet {
+        if matched && quiet && quiet_in_time {
             let how = if has_until {
                 format!("matched {} after {elapsed_r} ms", step.until)
             } else {
