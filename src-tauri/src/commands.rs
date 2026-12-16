@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use comboard_core::conditions;
 use comboard_core::demo::demo_port_info;
-use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
+use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
 use comboard_core::dto::{DiffView, DryRunState, ScriptErrorInfo, StepsDescription, TestResultView};
 use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
 use comboard_core::session::{SessionSnapshot, Slot};
 use comboard_core::updater::{
     APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport,
-    can_write_directory, check_for_updates, check_installable_asset_name, download_release_asset, extract_exe_from_zip,
+    can_write_directory, check_for_updates, check_installable_asset_name, compare_versions, download_release_asset, extract_exe_from_zip,
     launch_windows_self_update, safe_staging_subdir, validate_https_url, validate_release_download_url, validate_repo_slug,
 };
 use comboard_core::workflow::store::WorkflowStore;
@@ -169,9 +169,15 @@ async fn diff(app: AppHandle, options: DiffOptions) -> Res<DiffView> {
 async fn diff_report(app: AppHandle, options: DiffOptions) -> Res<String> {
     on_state(app, move |_, state| {
         let (good, test) = logs_copy(state);
-        Ok(format_unified_diff(&good, &test, &options, GOOD_LABEL, TEST_LABEL))
+        Ok(diff_report_text(&good, &test, &options))
     })
     .await
+}
+
+/// The exported report pairs lines on the same normalised keys as the verdict and the side-by-side
+/// view, so it honours the user's diff options.
+fn diff_report_text(good: &str, test: &str, options: &DiffOptions) -> String {
+    format_normalized_diff(good, test, options, GOOD_LABEL, TEST_LABEL)
 }
 
 #[tauri::command]
@@ -515,6 +521,8 @@ async fn save_update_settings(app: AppHandle, mut settings: UpdateSettings) -> R
     settings.repo_slug = validate_repo_slug(settings.repo_slug.trim()).map_err(|e| e.to_string())?;
     blocking(move || {
         let state = app.state::<AppState>();
+        // One save at a time: a second save of the same slug then sees it saved and does not ask again.
+        let _serial = state.update_settings_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let current = state.settings.load().repo_slug;
         if !settings.repo_slug.eq_ignore_ascii_case(&current) && !is_default_repo(&settings.repo_slug) {
             let message = format!(
@@ -554,25 +562,21 @@ async fn check_updates(state: State<'_, AppState>) -> Res<UpdateCheckResult> {
 
 /// The asset `tag_name`/`asset_name` of the last `check_updates` result, validated: a download URL inside the
 /// checked repository and a plain `.exe`/`.zip` file name. Nothing the webview sends is trusted beyond the identifiers.
-/// Also returns the checked repository's slug.
-fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<(ReleaseAsset, String)> {
+/// Also returns the checked repository's slug and the release's version (its tag when it has none).
+fn cached_asset(state: &AppState, tag_name: &str, asset_name: &str) -> Res<(ReleaseAsset, String, String)> {
     const NEED_CHECK: &str = "Check for updates first.";
     let guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let check = guard.as_ref().ok_or(NEED_CHECK)?;
-    let mut asset = check
-        .available_releases
-        .iter()
-        .find(|r| r.tag_name == tag_name)
-        .and_then(|r| r.assets.iter().find(|a| a.name == asset_name))
-        .cloned()
-        .ok_or(NEED_CHECK)?;
+    let release = check.available_releases.iter().find(|r| r.tag_name == tag_name).ok_or(NEED_CHECK)?;
+    let mut asset = release.assets.iter().find(|a| a.name == asset_name).cloned().ok_or(NEED_CHECK)?;
+    let version = if release.version.is_empty() { release.tag_name.clone() } else { release.version.clone() };
     validate_release_download_url(&asset.download_url, &check.repo_slug).map_err(|e| e.to_string())?;
     asset.name = asset.name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
     let lower = asset.name.to_ascii_lowercase();
     if !(lower.ends_with(".exe") || lower.ends_with(".zip")) {
         return Err("Only .exe and .zip release assets can be downloaded.".into());
     }
-    Ok((asset, check.repo_slug.clone()))
+    Ok((asset, check.repo_slug.clone(), version))
 }
 
 #[derive(Serialize, Clone)]
@@ -616,7 +620,7 @@ async fn download_release(app: AppHandle, tag_name: String, asset_name: String) 
     blocking(move || {
         let state = app.state::<AppState>();
         let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let (asset, _) = cached_asset(&state, &tag_name, &asset_name)?;
+        let (asset, _, _) = cached_asset(&state, &tag_name, &asset_name)?;
         let mut dialog = app.dialog().file().set_title("Choose Folder to Save Release");
         if let Some(window) = app.get_webview_window("main") {
             dialog = dialog.set_parent(&window);
@@ -644,7 +648,7 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     blocking(move || {
         let state = handle.state::<AppState>();
         let _guard = UpdateGuard::acquire(&state.update_busy)?;
-        let (asset, repo_slug) = cached_asset(&state, &tag_name, &asset_name)?;
+        let (asset, repo_slug, version) = cached_asset(&state, &tag_name, &asset_name)?;
         if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
             return Err("This release has no checksum; use Download… and install manually.".into());
         }
@@ -654,16 +658,7 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
         if !can_write_directory(&target_dir) {
             return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", target_dir.display()));
         }
-        let warning = if is_default_repo(&repo_slug) {
-            String::new()
-        } else {
-            format!("WARNING: {repo_slug} is not the official update repository ({DEFAULT_REPO_SLUG}). Only continue if you trust its owner.\n\n")
-        };
-        let message = format!(
-            "{warning}Install {tag_name} ({}) from github.com/{repo_slug}, replace the installed program and restart it?\n\n\
-             The application will close while it updates.",
-            asset.name
-        );
+        let message = install_confirm_message(&repo_slug, &tag_name, &version, &asset, APP_VERSION);
         if !confirm_native(&handle, "Install & Restart", message, "Install & Restart") {
             return Err("Install cancelled.".into());
         }
@@ -686,6 +681,32 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// The text of the one Install & Restart confirmation: repository, release and asset, with a warning
+/// for a repository other than the official one and for a release older than the running `current`.
+fn install_confirm_message(repo_slug: &str, tag_name: &str, version: &str, asset: &ReleaseAsset, current: &str) -> String {
+    let mut warnings = Vec::new();
+    if !is_default_repo(repo_slug) {
+        warnings.push(format!(
+            "WARNING: this release comes from {repo_slug}, not the official repository {DEFAULT_REPO_SLUG}. \
+             Only continue if you trust whoever publishes releases there: the downloaded program runs with your permissions."
+        ));
+    }
+    if compare_versions(version, current) == Some(-1) {
+        warnings.push(format!(
+            "WARNING: this is a DOWNGRADE. {tag_name} is older than the installed v{current}, \
+             so fixes made since then (including security fixes) will be removed."
+        ));
+    }
+    let size = if asset.size > 0 { format!(", {:.1} MB", asset.size as f64 / (1024.0 * 1024.0)) } else { String::new() };
+    let mut message: String = warnings.iter().map(|w| format!("{w}\n\n")).collect();
+    message.push_str(&format!(
+        "Download {tag_name} ({}{size}) from github.com/{repo_slug}, replace the installed program and restart it?\n\n\
+         The application will close while it updates.",
+        asset.name
+    ));
+    message
 }
 
 /// Whether this is a packaged release build (the only one that can replace itself).
@@ -720,4 +741,63 @@ fn read_clipboard(app: AppHandle) -> String {
 fn write_clipboard(app: AppHandle, text: String) -> Res<()> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     app.clipboard().write_text(text).map_err(|e| format!("Could not copy to the clipboard: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(name: &str) -> ReleaseAsset {
+        ReleaseAsset { name: name.into(), download_url: String::new(), size: 3 * 1024 * 1024, content_type: String::new(), digest: String::new() }
+    }
+
+    #[test]
+    fn diff_report_honours_the_diff_options() {
+        let opts = DiffOptions { ignore_whitespace: true, ignore_case: true, ..DiffOptions::default() };
+        let report = diff_report_text("  Lead\ntrail  \n", "lead\nTRAIL\n", &opts);
+        assert!(report.contains("hunks=0"), "{report}");
+        assert!(!report.contains("@@"), "lines the options treat as equal must not be listed as changes:\n{report}");
+        let report = diff_report_text("lead\n", "LEAD\n", &DiffOptions::default());
+        assert!(report.contains("@@") && report.contains("-lead") && report.contains("+LEAD"), "{report}");
+    }
+
+    #[test]
+    fn install_confirm_names_repository_release_and_asset() {
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.starts_with("Download v9.0.0 (COMBoardDiff.exe, 3.0 MB) from github.com/max071985/com-helper,"), "{m}");
+        assert!(!m.contains("WARNING"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_warns_about_another_repository() {
+        let m = install_confirm_message("someone/fork", "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.starts_with("WARNING: this release comes from someone/fork, not the official repository max071985/com-helper."), "{m}");
+        assert!(m.contains("from github.com/someone/fork,"), "{m}");
+        assert!(!m.contains("DOWNGRADE"), "{m}");
+        // The official repository in another case is still the official one (GitHub slugs ignore case).
+        let m = install_confirm_message("Max071985/COM-Helper", "v9.0.0", "9.0.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(!m.contains("WARNING"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_warns_about_a_downgrade_only_for_an_older_release() {
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v0.2.0", "0.2.0", &asset("COMBoardDiff.zip"), "0.2.2");
+        assert!(m.starts_with("WARNING: this is a DOWNGRADE. v0.2.0 is older than the installed v0.2.2,"), "{m}");
+        for newer_or_same in ["0.2.2", "0.2.3", "1.0.0", "not-a-version"] {
+            let m = install_confirm_message(DEFAULT_REPO_SLUG, "vX", newer_or_same, &asset("COMBoardDiff.exe"), "0.2.2");
+            assert!(!m.contains("DOWNGRADE"), "{newer_or_same}: {m}");
+        }
+        // A pre-release of the installed version is older than it.
+        let m = install_confirm_message(DEFAULT_REPO_SLUG, "v0.2.2-rc1", "0.2.2-rc1", &asset("COMBoardDiff.exe"), "0.2.2");
+        assert!(m.contains("DOWNGRADE"), "{m}");
+    }
+
+    #[test]
+    fn install_confirm_lists_both_warnings() {
+        let m = install_confirm_message("someone/fork", "v0.1.0", "0.1.0", &asset("COMBoardDiff.exe"), "0.2.2");
+        let fork = m.find("not the official repository").expect("fork warning");
+        let down = m.find("DOWNGRADE").expect("downgrade warning");
+        let ask = m.find("Download v0.1.0").expect("question");
+        assert!(fork < down && down < ask, "{m}");
+    }
 }

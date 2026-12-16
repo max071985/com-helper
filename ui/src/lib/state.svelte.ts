@@ -23,6 +23,10 @@ export interface Pill { text: string; tone: PillTone }
 
 export const isCommand = (s: WorkflowStep): boolean => (s.kind ?? "command") === "command";
 
+/** An `@ctrl x` step: one control character sent with no line ending (script.rs step_display_text). */
+export const isCtrlStep = (s: WorkflowStep): boolean =>
+  isCommand(s) && s.line_ending === "" && s.command.length === 1 && s.command.charCodeAt(0) < 32;
+
 export function hasBaseline(wf: Workflow): boolean {
   return wf.baseline_captured || wf.known_good_log !== "" || wf.steps.some((s) => s.expected_output !== "");
 }
@@ -130,8 +134,14 @@ class AppState {
   starting = $state(false);
   /** The editor state a run was started from; its completion is only applied to that. */
   private runOwner: { key: string | null; editingId: string | null; draft: boolean; name: string; eol: string } | null = null;
+  /** Set by RunComplete until the next run is launched: a Run event arriving in between is stale and ignored. */
+  private runClosed = false;
   /** Full log of a baseline run of an unsaved workflow (draft or recorded session) and the steps it was captured with. */
   private transientBaseline: { steps: WorkflowStep[]; log: string; eol: string } | null = null;
+  /** Bumped whenever a capture finishes with a new recording. */
+  private recordingSeq = 0;
+  /** The recordingSeq of the recording last loaded into the editor (RECORDED_KEY). */
+  private editorRecordingSeq = -1;
   private stepsSeq = 0;
   private lastWorkflowId: string | undefined;
 
@@ -442,6 +452,7 @@ class AppState {
     this.recorded = e.recorded;
     if (was !== null && e.capture === null) {
       if (e.recorded && e.recorded.count > 0) {
+        this.recordingSeq++;
         if (!this.dirty) this.loadKey(RECORDED_KEY);
         this.setPill(`Recorded ${e.recorded.count} cmd(s) — ready to replay or save`, "info");
       }
@@ -565,7 +576,8 @@ class AppState {
   }
 
   async exportDiff(): Promise<void> {
-    if (this.run) return;
+    // Like the diff, the export waits for the run to finish (DiffBar disables it while busy).
+    if (this.busy) return;
     if (this.logs.good.count === 0 && this.logs.test.count === 0) {
       await this.alert("Capture or load board logs first.", "Nothing to Export", "info");
       return;
@@ -628,6 +640,7 @@ class AppState {
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
+      this.editorRecordingSeq = this.recordingSeq;
       this.editingId = null;
       this.wfName = "Recorded Workflow";
       this.wfDesc = "";
@@ -683,7 +696,8 @@ class AppState {
 
   /** Close the editor panel; a never-saved draft is discarded (after confirming) and the previous selection restored. */
   async closePanel(): Promise<boolean> {
-    if (this.run) { this.panelOpen = false; return true; }
+    // While a run starts or runs the editor keeps its workflow (the run's result belongs to it).
+    if (this.busy) { this.panelOpen = false; return true; }
     if (this.closing) return false;
     this.closing = true;
     try {
@@ -839,6 +853,18 @@ class AppState {
       return;
     }
     if (!name.trim()) return;
+    if (this.selectedKey === RECORDED_KEY && this.transientBaseline && this.editorRecordingSeq === this.recordingSeq) {
+      // The editor holds a baseline captured by "Run on Good" on the current recorded session: save
+      // that (steps and full log), not the backend's recording, which has the recording's outputs.
+      // After a newer recording the editor shows an older one, so that falls through to saving the new one.
+      const prevName = this.wfName;
+      this.wfName = name.trim();
+      const wf = await this.saveCurrent();
+      if (!wf) { this.wfName = prevName; return; }
+      this.panelOpen = true;
+      this.setStatus(`Saved workflow '${wf.name}' (${wf.steps.length} cmds)`, "ok");
+      return;
+    }
     if (!(await this.discardOk())) return;
     try {
       const wf = await api.saveRecorded(name.trim());
@@ -929,14 +955,19 @@ class AppState {
     this.selectedStep = t;
   }
 
-  /** Change the workflow's line ending; steps that pinned the old one (recorded steps) follow it. */
+  /**
+   * Change the workflow's line ending. Command steps that pinned the old one (recorded steps), or that
+   * carry "" without being an @ctrl key, drop their own value (null) so the new one really applies.
+   * @ctrl keys keep their "" (sent with no line ending); other pinned values stay.
+   */
   setWorkflowLineEnding(eol: string): void {
     const prev = this.wfLineEnding;
     if (eol === prev) return;
     this.wfLineEnding = eol;
-    // "" is an @ctrl key's own (none); other values were chosen per step and stay.
-    if (prev !== "" && this.editSteps.some((s) => isCommand(s) && s.line_ending === prev)) {
-      this.setSteps(this.editSteps.map((s) => (isCommand(s) && s.line_ending === prev ? { ...s, line_ending: eol } : s)));
+    const follows = (s: WorkflowStep) =>
+      isCommand(s) && !isCtrlStep(s) && (s.line_ending === prev || s.line_ending === "");
+    if (this.editSteps.some(follows)) {
+      this.setSteps(this.editSteps.map((s) => (follows(s) ? { ...s, line_ending: null } : s)));
     }
     this.dirty = true;
     this.lastResult = null;
@@ -1016,6 +1047,7 @@ class AppState {
       this.lastTrace = [];
       this.setPill(`Running (${mode === "baseline" ? "Good" : "Test"})…`, "info");
       this.runOwner = { ...owner, name: wf.name, eol: wf.line_ending };
+      this.runClosed = false;
       await api.runWorkflow(wf, mode, $state.snapshot(this.diffOptions) as DiffOptions);
       launched = true;
     } catch (e) {
@@ -1032,6 +1064,9 @@ class AppState {
   }
 
   private onRun(e: RunEvent): void {
+    // A "running" state that arrives after the run's completion is stale: applying it would leave
+    // the UI stuck in Running with Stop doing nothing.
+    if (e.run && this.runClosed) return;
     this.run = e.run;
     this.starting = false;
     if (e.messages.length) this.runMessage = e.messages[e.messages.length - 1];
@@ -1039,6 +1074,7 @@ class AppState {
   }
 
   private async onRunComplete(r: RunComplete): Promise<void> {
+    this.runClosed = true;
     this.run = null;
     this.starting = false;
     this.runMessage = "";
@@ -1087,13 +1123,13 @@ class AppState {
       } else {
         this.setPill("Baseline aborted", "fail");
       }
-      await this.refreshDiff();
     } else if (r.result) {
       this.lastResult = r.result;
       this.applyResult(r.result, true);
       this.panelOpen = true;
-      await this.refreshDiff();
     }
+    // Diffs are skipped while a run is active; refresh once now that it is over.
+    await this.refreshDiff();
   }
 
   applyResult(res: TestResultView, autoSelect: boolean): void {

@@ -1,13 +1,14 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { ask } from "@tauri-apps/plugin-dialog";
   import Modal from "../Modal.svelte";
   import {
     api, inTauri, on, EVENTS,
     type UpdateCheckResult, type UpdateSettings, type ReleaseInfo, type ProgressEvent,
   } from "../../lib/api";
   import { formatBytes, errText } from "../../lib/format";
-  import { selectPreferredAsset, markdownBlocks, DEFAULT_REPO_SLUG, isDefaultSlug, isDowngrade } from "../../lib/updates";
+  import {
+    selectPreferredAsset, selectInstallAsset, markdownBlocks, APP_EXE_NAME, DEFAULT_REPO_SLUG, isDefaultSlug, isDowngrade,
+  } from "../../lib/updates";
 
   interface Props {
     open: boolean;
@@ -40,7 +41,9 @@
   const norm = (v: string) => v.trim().replace(/^[vV]/, "");
   let releases = $derived(result?.available_releases ?? []);
   let release = $derived<ReleaseInfo | null>(releases[selected] ?? null);
+  /** What Download… saves (any binary of the release) and what Install & Restart installs (only the app itself). */
   let asset = $derived(release ? selectPreferredAsset(release.assets) : null);
+  let installAsset = $derived(release ? selectInstallAsset(release.assets) : null);
   let blocks = $derived(markdownBlocks(release?.body || "(No release notes provided.)"));
   let pct = $derived(progress.total > 0 ? Math.min(100, (progress.downloaded / progress.total) * 100) : 0);
   let tone = $derived(
@@ -54,15 +57,35 @@
         : (result?.status_message ?? "Click 'Check Now' to check remote versions."),
   );
 
+  /** The repository last loaded from or saved to the settings. */
+  let persistedSlug = "";
+  /** Settings saves run one after another (a repository change shows a native confirmation). */
+  let saving: Promise<unknown> = Promise.resolve();
+  function saveSettingsNow(s: UpdateSettings): Promise<void> {
+    const p = saving.then(() => api.saveUpdateSettings(s)).then(
+      () => { persistedSlug = s.repo_slug; },
+      (e) => {
+        // A declined repository change puts the field back before the next queued save (e.g. the
+        // Check Now that blurred the field) reads it, so that save does not ask again.
+        if (isCancel(e)) settings.repo_slug = persistedSlug;
+        throw e;
+      },
+    );
+    saving = p.catch(() => {});
+    return p;
+  }
+
   async function check() {
     if (checking || busy) return;
     checking = true;
     error = "";
     info = "";
     try {
+      // A save from the Repository field's change event (fired by this very click) goes first.
+      await saving;
       const slug = settings.repo_slug.trim();
       if (slug) {
-        await api.saveUpdateSettings({ ...settings, repo_slug: slug });
+        await saveSettingsNow({ ...settings, repo_slug: slug });
         settings.repo_slug = slug;
       }
       const r = await api.checkUpdates();
@@ -84,7 +107,7 @@
       info = "";
       progressLabel = "";
       progress = { downloaded: 0, total: 0 };
-      api.getUpdateSettings().then((s) => (settings = s)).catch((e) => (error = errText(e)));
+      api.getUpdateSettings().then((s) => { settings = s; persistedSlug = s.repo_slug; }).catch((e) => (error = errText(e)));
       if (initial) {
         result = initial;
         selected = 0;
@@ -116,7 +139,7 @@
 
   async function saveSettings() {
     try {
-      await api.saveUpdateSettings({ ...settings, repo_slug: settings.repo_slug.trim() });
+      await saveSettingsNow({ ...settings, repo_slug: settings.repo_slug.trim() });
     } catch (e) {
       error = errText(e);
     }
@@ -155,38 +178,16 @@
   }
 
   async function install() {
-    if (!asset || !release || busy) return;
-    // The releases (and so the download) come from the repository of the last check, which may
-    // differ from the Repository field if it was edited since.
-    const repo = result?.repo_slug || slug;
-    const warnings: string[] = [];
-    if (!isDefaultSlug(repo)) {
-      warnings.push(
-        `WARNING: this release comes from '${repo}', not the official repository '${DEFAULT_REPO_SLUG}'. ` +
-          "Only continue if you trust whoever publishes releases there: the downloaded program runs with your permissions.",
-      );
-    }
-    const current = result?.current_version || appVersion;
-    if (downgrade(release)) {
-      warnings.push(
-        `WARNING: this is a DOWNGRADE. ${release.tag_name} is older than the installed v${norm(current)}, ` +
-          "so fixes made since then (including security fixes) will be removed.",
-      );
-    }
-    const ok = await ask(
-      (warnings.length ? warnings.join("\n\n") + "\n\n" : "") +
-        `Download ${release.tag_name} (${asset.name}, ${formatBytes(asset.size)}) from github.com/${repo}, ` +
-        "replace the installed program and restart it?\n\nThe application will close while it updates.",
-      { title: "Install & Restart", kind: "warning", okLabel: "Install & Restart", cancelLabel: "Cancel" },
-    ).catch(() => false);
-    if (!ok) return;
+    if (!installAsset || !release || busy) return;
     busy = "install";
     error = "";
     info = "";
     progress = { downloaded: 0, total: 0 };
-    progressLabel = `Downloading ${asset.name}…`;
+    // The backend asks for confirmation in a native dialog (repository, release, asset, and any
+    // other-repository or downgrade warning), then downloads; progress events replace this label.
+    progressLabel = "Waiting for confirmation…";
     try {
-      await api.installRelease(release.tag_name, asset.name);
+      await api.installRelease(release.tag_name, installAsset.name);
       progressLabel = "Restarting…";
     } catch (e) {
       progress = { downloaded: 0, total: 0 };
@@ -337,8 +338,10 @@
     {#if busy}<button class="danger" onclick={cancel}>Cancel</button>{/if}
     <button onclick={check} disabled={checking || !!busy}>{checking ? "Checking…" : "Check Now"}</button>
     <button onclick={download} disabled={!asset || !!busy || checking}>Download…</button>
-    <button class="primary" onclick={install} disabled={!asset || !!busy || checking || !packaged}
-      title={packaged ? "" : "Install & Restart only works in the packaged release. Use Download… instead."}>Install &amp; Restart</button>
+    <button class="primary" onclick={install} disabled={!installAsset || !!busy || checking || !packaged}
+      title={!packaged ? "Install & Restart only works in the packaged release. Use Download… instead."
+        : release && !installAsset ? `This release has no ${APP_EXE_NAME} (or COMBoardDiff.zip) to install. Use Download… instead.`
+        : ""}>Install &amp; Restart</button>
     <button onclick={close}>Close</button>
   {/snippet}
 </Modal>

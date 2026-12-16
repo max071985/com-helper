@@ -48,7 +48,19 @@ export function isDowngrade(release: string, current: string): boolean {
   return (compareVersions(release, current) ?? 0) < 0;
 }
 
-/** Same rule as updater.rs select_preferred_asset: named .exe, any .exe, named .zip, any .zip. */
+/** The app's own binary: the only .exe Install & Restart accepts (install_release checks the exact name too). */
+export const APP_EXE_NAME = "COMBoardDiff.exe";
+const exactName = (a: ReleaseAsset, name: string) => a.name.toLowerCase() === name.toLowerCase();
+
+/**
+ * The asset Install & Restart uses: exactly COMBoardDiff.exe, else COMBoardDiff.zip (the backend installs
+ * only the COMBoardDiff.exe inside it). Never another .exe; null when the release has neither.
+ */
+export function selectInstallAsset(assets: ReleaseAsset[]): ReleaseAsset | null {
+  return assets.find((a) => exactName(a, APP_EXE_NAME)) ?? assets.find((a) => exactName(a, "COMBoardDiff.zip")) ?? null;
+}
+
+/** The asset Download… saves: the install asset first, else the best other binary (named .exe, any .exe, named .zip, any .zip). */
 export function selectPreferredAsset(assets: ReleaseAsset[]): ReleaseAsset | null {
   const named = (n: string) => {
     const l = n.toLowerCase();
@@ -56,6 +68,7 @@ export function selectPreferredAsset(assets: ReleaseAsset[]): ReleaseAsset | nul
   };
   const ext = (n: string, e: string) => n.toLowerCase().endsWith(e);
   return (
+    selectInstallAsset(assets) ??
     assets.find((a) => ext(a.name, ".exe") && named(a.name)) ??
     assets.find((a) => ext(a.name, ".exe")) ??
     assets.find((a) => ext(a.name, ".zip") && named(a.name)) ??

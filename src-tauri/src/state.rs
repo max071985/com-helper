@@ -26,6 +26,9 @@ pub struct AppState {
     /// The last result of `check_updates`: the only source of assets `download_release` and
     /// `install_release` will fetch (the webview supplies identifiers, never URLs).
     pub last_check: Mutex<Option<UpdateCheckResult>>,
+    /// Held across `save_update_settings`' compare, confirm and save, so two overlapping saves
+    /// (e.g. the slug field's change event and Check Now) never both prompt.
+    pub update_settings_lock: Mutex<()>,
     /// `settings.json` (update and UI preferences).
     pub settings: SettingsStore,
     /// `workflows.json`.
@@ -47,6 +50,7 @@ impl AppState {
             update_busy: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             last_check: Mutex::new(None),
+            update_settings_lock: Mutex::new(()),
             settings: SettingsStore::default(),
             store,
             demo,

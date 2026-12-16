@@ -72,12 +72,19 @@
   const hist = $derived(app.history[slot]);
   $effect(() => { histIdx = hist.length; });
 
+  /** True while a send is in flight: a repeated Enter must not send the same entry twice. */
+  let sending = false;
   async function submit() {
-    if (!enabled) return;
+    if (!enabled || sending) return;
     const cmd = entry;
-    if (await app.send(slot, cmd)) {
-      entry = "";
-      if (cmd.trim()) histIdx = hist.length;
+    sending = true;
+    try {
+      if (await app.send(slot, cmd)) {
+        entry = "";
+        if (cmd.trim()) histIdx = hist.length;
+      }
+    } finally {
+      sending = false;
     }
   }
   function onKey(e: KeyboardEvent) {
