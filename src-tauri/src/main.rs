@@ -21,6 +21,10 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(concat!("COM Board Diff v", env!("CARGO_PKG_VERSION")));
             }
+            // A self-update keeps the previous version as `<exe>.bak` until the new one has started.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = comboard_core::updater::remove_update_backup(&exe);
+            }
             let handle = app.handle().clone();
             thread::Builder::new().name("session-poll".into()).spawn(move || {
                 loop {
