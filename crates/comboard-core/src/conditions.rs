@@ -134,15 +134,23 @@ impl ConditionTerm {
         if self.negate { format!("not {body}") } else { body }
     }
 
-    fn raw_eval(&self, output: &str, timed_out: bool) -> (bool, String) {
-        match self.kind {
+    /// Why a regex search gave up (backtracking limit on very large output, ...).
+    fn regex_error(&self, output: &str, err: &fancy_regex::Error) -> String {
+        let kb = output.len().div_ceil(1024);
+        format!("regex {} is too complex for {kb} KB of output ({err})", quote(&self.text))
+    }
+
+    /// `Ok((matched, why))` before `not` is applied, or `Err(reason)` when the term
+    /// could not be evaluated.
+    fn raw_eval(&self, output: &str, timed_out: bool) -> Result<(bool, String), String> {
+        Ok(match self.kind {
             TermKind::Contains => {
                 let found = output.contains(self.text.as_str());
                 (found, if found { "found" } else { "not found" }.into())
             }
             TermKind::Regex => {
                 let re = self.pattern.as_ref().expect("compiled pattern");
-                match re.find(output).ok().flatten() {
+                match re.find(output).map_err(|e| self.regex_error(output, &e))? {
                     None => (false, "no match".into()),
                     Some(m) => {
                         let mut snippet = m.as_str().to_string();
@@ -155,13 +163,17 @@ impl ConditionTerm {
             }
             TermKind::Value => {
                 let re = self.pattern.as_ref().expect("compiled pattern");
-                let last = re.captures_iter(output).filter_map(Result::ok).last();
+                // The last match counts, so an error part-way must not leave an earlier one.
+                let mut last = None;
+                for caps in re.captures_iter(output) {
+                    last = Some(caps.map_err(|e| self.regex_error(output, &e))?);
+                }
                 let Some(caps) = last else {
-                    return (false, "pattern not found".into());
+                    return Ok((false, "pattern not found".into()));
                 };
                 let captured = caps.get(1).or_else(|| caps.get(0)).map_or("", |m| m.as_str());
                 let Some(num) = NUMBER_RE.find(captured) else {
-                    return (false, format!("no number in {}", quote(captured)));
+                    return Ok((false, format!("no number in {}", quote(captured))));
                 };
                 let value = pytext::parse_float(num.as_str()).unwrap_or(f64::NAN);
                 let ok = match self.op.as_str() {
@@ -180,18 +192,28 @@ impl ConditionTerm {
                 let empty = pytext::strip(output).is_empty();
                 (empty, if empty { "no output" } else { "has output" }.into())
             }
-        }
+        })
     }
 
+    /// The term's verdict, or `Err(reason)` if it could not be evaluated. An error is
+    /// never inverted by `not`.
+    pub fn check(&self, output: &str, timed_out: bool) -> Result<bool, String> {
+        self.raw_eval(output, timed_out).map(|(ok, _)| ok != self.negate)
+    }
+
+    /// The term's verdict; a term that could not be evaluated is false (fails closed).
     pub fn evaluate(&self, output: &str, timed_out: bool) -> bool {
-        let (ok, _) = self.raw_eval(output, timed_out);
-        ok != self.negate
+        self.check(output, timed_out).unwrap_or(false)
     }
 
     pub fn explain(&self, output: &str, timed_out: bool) -> String {
-        let (ok, why) = self.raw_eval(output, timed_out);
-        let fin = ok != self.negate;
-        format!("{} → {} ({why})", self.describe(), if fin { "TRUE" } else { "false" })
+        match self.raw_eval(output, timed_out) {
+            Ok((ok, why)) => {
+                let fin = ok != self.negate;
+                format!("{} → {} ({why})", self.describe(), if fin { "TRUE" } else { "false" })
+            }
+            Err(e) => format!("{} → false (error: {e})", self.describe()),
+        }
     }
 }
 
@@ -214,7 +236,11 @@ impl Condition {
     }
 
     /// Evaluate against raw output (normalised here) or already-normalised output.
-    pub fn evaluate(&self, output: &str, timed_out: bool, normalized: bool) -> bool {
+    ///
+    /// `Err(reason)` means the verdict depends on a term that could not be evaluated
+    /// (e.g. a regex that hit its backtracking limit). A term that errors counts as
+    /// neither true nor false: the result is `Ok` only if the other terms decide it.
+    pub fn check(&self, output: &str, timed_out: bool, normalized: bool) -> Result<bool, String> {
         let owned;
         let text = if normalized {
             output
@@ -222,11 +248,28 @@ impl Condition {
             owned = normalize_output(output);
             &owned
         };
-        if self.joiner == "or" {
-            self.terms.iter().any(|t| t.evaluate(text, timed_out))
-        } else {
-            self.terms.iter().all(|t| t.evaluate(text, timed_out))
+        // `decisive` ends the evaluation: true for "or", false for "and".
+        let decisive = self.joiner == "or";
+        let mut error = None;
+        for term in &self.terms {
+            match term.check(text, timed_out) {
+                Ok(v) if v == decisive => return Ok(decisive),
+                Ok(_) => {}
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
+            }
         }
+        match error {
+            Some(e) => Err(e),
+            None => Ok(!decisive),
+        }
+    }
+
+    /// Like [`Condition::check`], but a condition that could not be evaluated is false
+    /// (fails closed, whatever `not` says).
+    pub fn evaluate(&self, output: &str, timed_out: bool, normalized: bool) -> bool {
+        self.check(output, timed_out, normalized).unwrap_or(false)
     }
 
     /// One human-readable line per term.
@@ -349,4 +392,55 @@ pub fn explain_condition(source: &str, output: &str, timed_out: bool) -> Result<
         lines.push(format!("Combined with '{}' → {}", cond.joiner, if result { "TRUE" } else { "false" }));
     }
     Ok((result, lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// About 400 KB of log: past the backtracking budget for look-around patterns.
+    fn big_log(tail: &str) -> String {
+        format!("{}{tail}", "line ok\n".repeat(50_000))
+    }
+
+    #[test]
+    fn regex_errors_fail_closed_even_when_negated() {
+        let out = big_log("FAULT 7\n");
+        for src in [r#"not regex "(?<=FAULT )\d""#, r#"regex "(?<=FAULT )\d""#] {
+            let cond = parse_condition(src).unwrap();
+            let err = cond.check(&out, false, true).unwrap_err();
+            assert!(err.contains("too complex for 391 KB of output"), "{err}");
+            assert!(!cond.evaluate(&out, false, true), "{src}");
+            let (ok, lines) = explain_condition(src, &out, false).unwrap();
+            assert!(!ok);
+            assert!(lines[0].contains("→ false (error: regex"), "{lines:?}");
+        }
+        // Small output still evaluates normally.
+        let cond = parse_condition(r#"not regex "(?<=FAULT )\d""#).unwrap();
+        assert_eq!(cond.check("FAULT 7", false, true), Ok(false));
+        assert_eq!(cond.check("all good", false, true), Ok(true));
+    }
+
+    #[test]
+    fn value_stops_at_the_first_regex_error() {
+        // An error part-way through must not leave the stale first reading (20) as "last".
+        let out = format!("temp=20\n{}", big_log("temp=90\n"));
+        let cond = parse_condition(r#"value "(?<!no )temp=(\d+)" > 50"#).unwrap();
+        assert!(cond.check(&out, false, true).is_err());
+        let cond = parse_condition(r#"not value "(?<!no )temp=(\d+)" > 50"#).unwrap();
+        assert!(cond.check(&out, false, true).is_err());
+        assert!(!cond.evaluate(&out, false, true));
+    }
+
+    #[test]
+    fn other_terms_can_still_decide_the_result() {
+        let out = big_log("READY\n");
+        let bad = r#"regex "(?<=FAULT )\d""#;
+        let check = |src: String| parse_condition(&src).unwrap().check(&out, false, true);
+        assert_eq!(check(format!(r#""READY" or {bad}"#)), Ok(true));
+        assert_eq!(check(format!(r#"{bad} or "READY""#)), Ok(true));
+        assert_eq!(check(format!(r#"{bad} and "MISSING""#)), Ok(false));
+        assert!(check(format!(r#"{bad} or "MISSING""#)).is_err());
+        assert!(check(format!(r#""READY" and not {bad}"#)).is_err());
+    }
 }

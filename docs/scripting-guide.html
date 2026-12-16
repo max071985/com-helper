@@ -255,6 +255,8 @@ FW v2.1.0
 </div>
 </div>
 
+<div class="note">The condition is checked again every time more output arrives, and once more on the final output. If later output undoes a match (<code>@until "READY" and not "ERROR"</code> followed by <code>ERROR</code>, or <code>value "load=([0-9]+)" &lt; 20</code> while <code>load=95</code> is still being printed), the step keeps waiting, so the result never depends on how the board's text happened to be split up. A condition such as <code>@until not "ERROR"</code> waits for the command's first output; it does not match before anything has arrived.</div>
+
 <p>To wait for whichever of several texts comes first, join them with <code>or</code>. <code>@timeout</code> sets the longest wait; the default is 10 s.</p>
 <div class="ex">
 <div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">selftest
@@ -315,6 +317,8 @@ R5=0x0001</pre><span class="at">one line every 0.3 s, from 0.1 s to 1.6 s</span>
 </div>
 </div>
 </div>
+
+<p>A match that arrives just before the timeout still counts. The step ends at the timeout without its full 150 ms of quiet, and the Run Trace says <i>settle cut short by timeout</i>. With an explicit <code>@idle</code>, the quiet time is part of the wait, so missing it is a timeout.</p>
 
 <p>To handle a timeout yourself, use <code>@on_timeout continue</code> and react with <code>@if timeout</code>.</p>
 <div class="ex">
@@ -457,6 +461,7 @@ selftest
 <tr data-cond='"ERROR" or "FAULT"' data-out="FAULT 3" data-want="true"><td><code>"ERROR" or "FAULT"</code></td><td>meets at least one check</td><td><code>FAULT 3</code></td><td class="yes">true</td></tr>
 </tbody></table>
 <p style="margin-top:12px">Chain any number of checks with <code>and</code>, or with <code>or</code>, but not both on one line. For mixed logic, put one <code>@if</code> inside another. An unquoted single word works too (<code>@if READY</code>), but quoting is always safe.</p>
+<div class="note w">A regex with look-ahead, look-behind or a back-reference, such as <code>(?&lt;!no )error</code>, can give up on very long output (a few hundred KB from one command). The check then counts as <b>false, even after <code>not</code></b>, and the app says why: <code>@expect</code> fails with <i>regex "…" is too complex for N KB of output</i>, and <code>@until</code> and <code>@if</code> note it in the Run Trace. Plain patterns and text checks never give up.</div>
 
 <div class="cols">
 <div class="card"><h3>Nested decisions</h3><p>"Link is up, and it's fast."</p><div class="script-box"><div class="cap">Script<button class="copy">Copy</button></div><pre class="script">link_status

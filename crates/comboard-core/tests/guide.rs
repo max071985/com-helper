@@ -147,6 +147,8 @@ const ENGINE_MESSAGES: &[&str] = &[
     "matched {} after",
     "TRUE, running this branch",
     "Timed out after {} ms",
+    "settle cut short by timeout",
+    "is too complex for {kb} KB of output",
 ];
 
 #[test]
