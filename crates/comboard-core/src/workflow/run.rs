@@ -546,9 +546,9 @@ fn match_arrival(until: &Condition, output: &str, chunks: &[(usize, f64)], fallb
     chunks[hi].1
 }
 
-/// While output keeps arriving, an `@until` that could not be evaluated (a regex that ran out
-/// of backtracking budget, which costs the whole budget every time) is re-checked at most this
-/// often. Once the output goes quiet or the deadline is reached it is always re-checked.
+/// An `@until` that could not be evaluated (a regex that ran out of backtracking budget, which
+/// costs the whole budget every time) is re-checked on new output at most this often, and
+/// always at the deadline.
 const UNTIL_ERROR_RECHECK_MS: f64 = 1000.0;
 
 fn preview(text: &str, limit: usize) -> String {
@@ -703,6 +703,9 @@ impl WorkflowRunner {
         if let (Some(m), 0) = (ex.match_at, step.idle_ms) {
             times.push(m + UNTIL_SETTLE_MAX_MS as f64 / 1000.0);
         }
+        if let (Some(at), true) = (ex.until_error_at, ex.dirty) {
+            times.push(at + UNTIL_ERROR_RECHECK_MS / 1000.0);
+        }
         times.into_iter().reduce(f64::min)
     }
 
@@ -855,12 +858,12 @@ impl WorkflowRunner {
             let ex = self.exec.as_mut().expect("exec");
             if let Some(until) = program.until.get(&idx) {
                 // A condition that could not be evaluated may still become evaluable (and true)
-                // with more output: it counts as no match and is re-checked, at a limited rate
-                // while output streams in. A skipped check only comes later: the chunks are
-                // kept, so a match is still timed by when its text arrived.
-                let due = ex.until_error_at.is_none_or(|at| {
-                    quiet || elapsed_ms >= timeout_ms as f64 || (t - at) * 1000.0 >= UNTIL_ERROR_RECHECK_MS
-                });
+                // with more output: it counts as no match and is re-checked, at a limited rate.
+                // A deferred check only comes later: the chunks are kept, so a match is still
+                // timed by when its text arrived, and the deadline always re-checks.
+                let due = ex
+                    .until_error_at
+                    .is_none_or(|at| elapsed_ms >= timeout_ms as f64 || (t - at) * 1000.0 >= UNTIL_ERROR_RECHECK_MS);
                 // Re-checked whenever output arrives, even after a match: later output can
                 // undo it (`not "ERROR"`, `value ... < n`, a `$` anchor) while the step is
                 // still settling.
