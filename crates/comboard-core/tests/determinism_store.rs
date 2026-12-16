@@ -278,3 +278,52 @@ fn quoted_text_only_decodes_quote_and_unicode_escapes() {
         assert_eq!(parse_script(script).unwrap()[0].command, want, "{script}");
     }
 }
+
+#[test]
+fn update_with_patches_the_stored_record_and_never_resurrects_a_deleted_one() {
+    let dir = temp_dir("update_with");
+    let store = WorkflowStore::new(dir.join("workflows.json"));
+    let mut wf = Workflow::new(new_id(), "Boot", vec![WorkflowStep::command("version")]);
+    store.upsert(&mut wf).unwrap();
+    let mut renamed = wf.clone();
+    renamed.name = "Boot v2".into();
+    store.upsert(&mut renamed).unwrap();
+
+    let updated = store.update_with(&wf.id, |w| w.baseline_captured = true).unwrap().expect("found");
+    assert_eq!((updated.name.as_str(), updated.baseline_captured), ("Boot v2", true));
+    assert_eq!(store.load_all().unwrap(), vec![updated]);
+
+    store.delete(&wf.id).unwrap();
+    let before = std::fs::read(dir.join("workflows.json")).unwrap();
+    assert_eq!(store.update_with(&wf.id, |w| w.name = "back".into()).unwrap(), None);
+    assert_eq!(std::fs::read(dir.join("workflows.json")).unwrap(), before, "nothing written");
+
+    // An unreadable store is an error, not "no such workflow".
+    let broken = WorkflowStore::new(dir.clone());
+    assert!(broken.update_with(&wf.id, |_| {}).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_edited_ctrl_step_does_not_keep_sending_without_a_line_ending() {
+    // COR-CTRL-EDIT-EOL-1: `@ctrl c` replaced by a plain command must not inherit "no EOL".
+    let old = parse_script("@ctrl c\nversion\n").unwrap();
+    assert_eq!(old[0].line_ending.as_deref(), Some(""));
+    let mut new = parse_script("@send \"\\u{3}\"\nversion\n").unwrap();
+    carry_over_baselines(&old, &mut new);
+    assert_eq!(new[0].line_ending, None, "shown as a plain command, so sent with the workflow's line ending");
+    assert_eq!(new[0].has_baseline, old[0].has_baseline);
+    let mut again = parse_script("@ctrl c\nversion\n").unwrap();
+    carry_over_baselines(&old, &mut again);
+    assert_eq!(again[0].line_ending.as_deref(), Some(""));
+
+    // A plain command pinned to "no line ending" is not what its script line says.
+    let mut pinned = parse_script("reboot\n").unwrap();
+    assert!(script_matches_steps("reboot\n", &pinned));
+    pinned[0].line_ending = Some(String::new());
+    assert!(!script_matches_steps("reboot\n", &pinned));
+    // Other per-step line endings are not part of the script and still match.
+    pinned[0].line_ending = Some("\n".into());
+    assert!(script_matches_steps("reboot\n", &pinned));
+    assert!(script_matches_steps("@ctrl c\nversion\n", &old));
+}

@@ -4,7 +4,7 @@
 mod common;
 
 use comboard_core::diff::DiffOptions;
-use comboard_core::workflow::{RunMode, StepTestResult, Workflow, WorkflowTestResult, parse_script};
+use comboard_core::workflow::{ActionKind, RunMode, RunnerAction, StepTestResult, Workflow, WorkflowRunner, WorkflowTestResult, parse_script};
 use common::Sim;
 use serde_json::{Value, json};
 
@@ -90,33 +90,131 @@ fn match_just_before_the_deadline_is_not_a_timeout() {
     assert_eq!(step(&r).error.as_deref(), Some("Timed out after 1000 ms waiting for the output to go quiet for 300 ms"));
 }
 
-/// About 400 KB of log: past the regex backtracking budget for look-around patterns.
+/// About 400 KB of log.
 fn big_log(tail: &str) -> String {
     format!("{}{tail}", "line ok\n".repeat(50_000))
 }
 
-#[test]
-fn regex_error_fails_a_negated_expect() {
-    let out = big_log("FAULT 7\n> ");
-    let r = run("cmd\n@until \"> \"\n@expect not regex \"(?<=FAULT )\\d\"", &[(0.1, &out)]);
-    let err = step(&r).error.clone().unwrap_or_default();
-    assert!(!r.passed);
-    assert!(err.starts_with("@expect not regex \"(?<=FAULT )\\d\" failed: regex \"(?<=FAULT )\\d\" is too complex"), "{err}");
+/// Backtracks exponentially on `evil` output, whatever the budget.
+const BAD: &str = r#"regex "(\w+)+(?=\1)b""#;
+
+fn evil(tail: &str) -> String {
+    format!("{}c\n{tail}", "a".repeat(30))
 }
 
 #[test]
-fn regex_error_in_until_is_reported_not_silent() {
-    let out = big_log("login: ");
-    let r = run("cmd\n@until regex \"login:(?! )\"\n@timeout 1s", &[(0.1, &out)]);
+fn regex_error_fails_a_negated_expect() {
+    let r = run(&format!("cmd\n@until \"> \"\n@expect not {BAD}"), &[(0.1, &evil("FAULT 7\n> "))]);
     let err = step(&r).error.clone().unwrap_or_default();
-    assert!(err.starts_with("Timed out after 1000 ms waiting for regex \"login:(?! )\" (regex"), "{err}");
-    assert_eq!(r.trace.iter().filter(|l| l.contains("⚠ step 1 @until")).count(), 1, "{:?}", r.trace);
+    assert!(!r.passed);
+    assert!(err.starts_with(r#"@expect not regex "(\w+)+(?=\1)b" failed: regex "(\w+)+(?=\1)b" is too complex"#), "{err}");
+}
+
+#[test]
+fn regex_error_in_until_ends_the_wait_with_an_error() {
+    let r = run(&format!("cmd\n@until {BAD}\n@timeout 5s"), &[(0.1, &evil("login: "))]);
+    let s = step(&r);
+    let err = s.error.clone().unwrap_or_default();
+    assert!(err.starts_with(r#"Gave up after 110 ms waiting for regex "(\w+)+(?=\1)b" (regex"#), "{err}");
+    assert!(s.duration_ms < 5000, "no output can make it evaluable, so the step does not wait for the timeout");
+    assert_eq!(r.trace.iter().filter(|l| l.contains("⚠ step 1 @until") && l.contains("giving up the wait")).count(), 1, "{:?}", r.trace);
+}
+
+#[test]
+fn regex_error_in_until_is_an_error_even_when_timeouts_may_continue() {
+    // With `or`, another term could still decide, so the step waits for the timeout...
+    let script = format!("cmd\n@until {BAD} or \"DONE\"\n@timeout 1s\n@on_timeout continue");
+    let r = run(&script, &[(0.1, &evil("booting\n"))]);
+    let err = step(&r).error.clone().unwrap_or_default();
+    // ...and a timeout is allowed, but the condition that could not be evaluated is not.
+    assert!(err.starts_with(r#"@until regex "(\w+)+(?=\1)b" or "DONE" could not be evaluated: regex"#), "{err}");
+    assert!(!r.passed);
+    assert!(r.trace.iter().any(|l| l.contains("⏱ step 1 timed out")), "{:?}", r.trace);
+    // The other term deciding later still ends the wait as a match.
+    let r = run(&script, &[(0.1, &evil("booting\n")), (0.5, "DONE\n")]);
+    assert!(r.passed, "{:?}", r.trace);
+}
+
+#[test]
+fn look_around_on_long_output_is_evaluated() {
+    // The backtracking budget grows with the output: ordinary look-around does not give up.
+    let r = run("cmd\n@until regex \"login:(?! )\"\n@timeout 1s", &[(0.1, &big_log("login:\n"))]);
+    assert!(r.passed, "{:?}", r.trace);
+    let r = run("cmd\n@until \"> \"\n@expect not regex \"(?<=FAULT )\\d\"", &[(0.1, &big_log("FAULT 7\n> "))]);
+    assert_eq!(step(&r).error.as_deref(), Some("@expect not regex \"(?<=FAULT )\\d\" failed"));
 }
 
 #[test]
 fn regex_error_in_if_takes_the_false_branch_with_a_reason() {
-    let out = big_log("FAULT 7\n> ");
-    let r = run("cmd\n@until \"> \"\n@if not regex \"(?<=FAULT )\\d\"\n  @log clean\n@else\n  @log check\n@end", &[(0.1, &out)]);
+    let r = run(&format!("cmd\n@until \"> \"\n@if not {BAD}\n  @log clean\n@else\n  @log check\n@end"), &[(0.1, &evil("FAULT 7\n> "))]);
     assert!(r.trace.iter().any(|l| l.contains("@if not regex") && l.contains("→ false (regex")), "{:?}", r.trace);
     assert!(r.trace.iter().any(|l| l.contains("@log check")));
+}
+
+// ---------------------------------------------------------------- timing by arrival, not by poll
+
+/// Start `script` (one command `cmd`) in Check mode at t = 0.
+fn start(script: &str) -> WorkflowRunner {
+    let mut runner = WorkflowRunner::new();
+    let action = runner.start(Workflow::new("t", "timing", parse_script(script).unwrap()), RunMode::Check, DiffOptions::default(), 0.0).unwrap();
+    assert_eq!(action.kind, ActionKind::Send);
+    runner
+}
+
+fn finished(action: RunnerAction) -> StepTestResult {
+    assert_eq!(action.kind, ActionKind::Complete, "{action:?}");
+    action.result.unwrap().step_results.into_iter().find(|s| s.command == "cmd").unwrap()
+}
+
+#[test]
+fn settle_cap_counts_from_when_the_match_arrived_not_from_a_late_poll() {
+    let mut runner = start("cmd\n@until \"DONE\"\n@timeout 10s");
+    runner.feed_output("DONE\n", 0.5);
+    for i in 1..25 {
+        runner.feed_output("more\n", 0.5 + i as f64 * 0.1);
+    }
+    // The first poll after a stall sees everything at once.
+    let s = finished(runner.tick(3.0));
+    assert!(s.passed && s.error.is_none(), "{s:?}");
+}
+
+#[test]
+fn a_match_after_the_deadline_is_a_timeout_however_late_the_poll() {
+    let mut runner = start("cmd\n@until \"DONE\"\n@timeout 1s");
+    runner.feed_output("DONE\n", 1.1);
+    let s = finished(runner.tick(1.4));
+    assert_eq!(s.error.as_deref(), Some("Timed out after 1000 ms waiting for \"DONE\""));
+    // Arrived in time, polled late: a match.
+    let mut runner = start("cmd\n@until \"DONE\"\n@timeout 1s");
+    runner.feed_output("DONE\n", 0.95);
+    runner.feed_output("tail\n", 1.05);
+    assert!(finished(runner.tick(1.4)).passed);
+}
+
+#[test]
+fn the_wait_starts_when_the_command_was_actually_written() {
+    let mut runner = start("cmd\n@wait 500");
+    // The write blocked for 100 ms.
+    runner.mark_sent(0.1);
+    assert_eq!(runner.tick(0.55).kind, ActionKind::Wait);
+    let s = finished(runner.tick(0.6));
+    assert_eq!(s.duration_ms, 500);
+    // Never earlier than the runner's own clock.
+    let mut runner = start("cmd\n@idle 100");
+    runner.mark_sent(-5.0);
+    assert_eq!(runner.tick(0.05).kind, ActionKind::Wait);
+}
+
+#[test]
+fn aborting_before_the_first_step_executes_nothing() {
+    let wf = Workflow::new("t", "abort", parse_script("cmd\nother\n").unwrap());
+    let mut runner = WorkflowRunner::new();
+    let action = runner.start_aborted(wf, RunMode::Test, DiffOptions::default(), "Stopped by user", 0.0).unwrap();
+    assert_eq!(action.kind, ActionKind::Complete);
+    let r = action.result.unwrap();
+    assert!(r.aborted && !r.passed);
+    assert_eq!(r.abort_reason, "Stopped by user");
+    assert!(r.step_results.iter().all(|s| s.skipped && s.error.is_none()), "{:?}", r.step_results);
+    assert!(!r.trace.iter().any(|l| l.contains("send")), "{:?}", r.trace);
+    assert!(!runner.is_running());
 }

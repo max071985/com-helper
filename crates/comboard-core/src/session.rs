@@ -6,19 +6,20 @@
 //! `_handle_serial_disconnect`, `_handle_runner_action`, `start_capture`,
 //! `send_board_command`, `run_selected_workflow`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_unified_diff};
+use crate::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
 use crate::dto::{DiffView, ScriptErrorInfo, TestResultView};
 use crate::serial::{PortOpener, SerialConfig, SerialEvent, SerialManager};
 use crate::updater::APP_VERSION;
 use crate::workflow::store::WorkflowStore;
 use crate::workflow::{
     ActionKind, RecordedSession, RunMode, WorkflowStep, RunRecord, RunnerAction, SessionRecorder, Workflow, WorkflowRunner, WorkflowTestResult,
-    compile_program, evaluate_run, format_test_report, script_matches_steps,
+    compile_program, evaluate_run, format_test_report, same_steps_ignoring_baselines, script_matches_steps,
 };
 
 /// How long the line must have been silent before a run sends its first command.
@@ -224,6 +225,73 @@ struct PendingRun {
     deadline: f64,
 }
 
+/// What a run left in the Known-Good pane (`None` in [`Session`]: something else, such as a
+/// log the user loaded or pasted, which is kept as a reference).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GoodSource {
+    /// The baseline of the saved workflow with this id.
+    Workflow(String),
+    /// A run's output that is no workflow's reference: the baseline of an unsaved workflow (they
+    /// all share one placeholder id, see [`TRANSIENT_ID`]), or a Baseline run that ended without
+    /// a capture (stopped, link lost).
+    Run,
+}
+
+/// The id the UI gives a workflow that has not been saved (`buildForRun` in `state.svelte.ts`).
+/// It names no particular workflow, so two unsaved workflows are never "the same".
+pub const TRANSIENT_ID: &str = "transient";
+
+impl GoodSource {
+    /// The pane holds the reference output of the workflow with this id.
+    fn baseline_of(id: &str) -> Self {
+        if id.is_empty() || id == TRANSIENT_ID { GoodSource::Run } else { GoodSource::Workflow(id.to_string()) }
+    }
+}
+
+/// Everything needed to re-evaluate the last test result, copied out of the session so the
+/// (possibly slow) evaluation can run without holding the session lock:
+///
+/// ```ignore
+/// let job = session.lock().reevaluate_snapshot();          // under the lock: a copy
+/// let outcome = job.map(|j| j.with_options(options).compute()); // off the lock
+/// let view = outcome.as_ref().map(|o| o.view.clone());
+/// let applied = outcome.is_some_and(|o| session.lock().apply_reevaluation(o));
+/// ```
+#[derive(Debug, Clone)]
+pub struct ReevalJob {
+    workflow: Workflow,
+    record: RunRecord,
+    /// The diff options to evaluate with; [`DiffOptions::default`] unless set.
+    pub options: DiffOptions,
+    results_epoch: u64,
+    ticket: u64,
+}
+
+impl ReevalJob {
+    /// Evaluate with `options` (the new diff filters).
+    pub fn with_options(mut self, options: DiffOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// The evaluation itself; needs no session.
+    pub fn compute(self) -> ReevalOutcome {
+        let result = evaluate_run(&self.workflow, &self.record, &self.options, true);
+        let view = TestResultView::from(&result);
+        ReevalOutcome { result, view, results_epoch: self.results_epoch, ticket: self.ticket }
+    }
+}
+
+/// A finished re-evaluation, for [`Session::apply_reevaluation`].
+#[derive(Debug, Clone)]
+pub struct ReevalOutcome {
+    result: WorkflowTestResult,
+    /// What the UI shows for the new result.
+    pub view: TestResultView,
+    results_epoch: u64,
+    ticket: u64,
+}
+
 fn run_slot(mode: RunMode) -> Slot {
     if mode == RunMode::Baseline { Slot::Good } else { Slot::Test }
 }
@@ -261,9 +329,16 @@ pub struct Session {
     last_rx_at: Option<f64>,
     /// Lower bound for arrival times: the latest one handed out, or the latest command sent.
     arrival_floor: f64,
-    /// Id of the workflow whose run or baseline filled the Known-Good pane; `None` when the
-    /// pane holds something else (a loaded or pasted log, a recording, terminal output).
-    good_source: Option<String>,
+    /// What a run left in the Known-Good pane; `None` when the pane holds something else (a
+    /// loaded or pasted log, a recording, terminal output).
+    good_source: Option<GoodSource>,
+    /// Bumped whenever the last test result is replaced or cleared, so a re-evaluation started
+    /// on an older one is not applied.
+    results_epoch: u64,
+    /// Hands out re-evaluation tickets; the latest requested one wins.
+    reeval_tickets: AtomicU64,
+    /// Ticket of the re-evaluation that produced the current last result (0 = none).
+    reeval_applied: u64,
 }
 
 impl Session {
@@ -298,6 +373,9 @@ impl Session {
             last_rx_at: None,
             arrival_floor: f64::MIN,
             good_source: None,
+            results_epoch: 0,
+            reeval_tickets: AtomicU64::new(0),
+            reeval_applied: 0,
         }
     }
 
@@ -554,9 +632,10 @@ impl Session {
         DiffView::from_result(&compute_side_by_side_diff(&self.good_log, &self.test_log, options))
     }
 
-    /// Unified diff export text.
+    /// Unified diff export text, with lines paired the way the diff verdict pairs them (the
+    /// options' normalisation applies to the body too).
     pub fn diff_report(&self, options: &DiffOptions) -> String {
-        format_unified_diff(&self.good_log, &self.test_log, options, GOOD_LABEL, TEST_LABEL)
+        format_normalized_diff(&self.good_log, &self.test_log, options, GOOD_LABEL, TEST_LABEL)
     }
 
     // ------------------------------------------------------------------ runs
@@ -600,19 +679,21 @@ impl Session {
         self.last_result = None;
         self.last_record = None;
         self.last_tested = None;
+        self.results_epoch += 1;
         self.last_trace.clear();
         match mode {
             RunMode::Baseline => {
                 self.replace_log(Slot::Good, String::new());
-                self.good_source = Some(workflow.id.clone());
+                // Until it completes with a capture, the pane holds no one's reference.
+                self.good_source = Some(GoodSource::Run);
             }
             _ => {
                 self.replace_log(Slot::Test, String::new());
                 if workflow.has_baseline() {
                     let expected = if workflow.known_good_log.is_empty() { workflow.combined_expected_output() } else { workflow.known_good_log.clone() };
                     self.replace_log(Slot::Good, expected);
-                    self.good_source = Some(workflow.id.clone());
-                } else if self.good_source.as_ref().is_some_and(|id| *id != workflow.id) {
+                    self.good_source = Some(GoodSource::baseline_of(&workflow.id));
+                } else if self.good_source.as_ref().is_some_and(|src| !matches!(src, GoodSource::Workflow(id) if *id == workflow.id)) {
                     // The pane holds another workflow's run: comparing against it is meaningless.
                     // A log the user loaded or pasted is kept as a reference.
                     self.replace_log(Slot::Good, String::new());
@@ -684,15 +765,14 @@ impl Session {
 
     fn abort_run(&mut self, reason: &str, now: f64) {
         if let Some(PendingRun { workflow, mode, options, .. }) = self.pre_run.take() {
-            // Nothing was sent yet. Start and immediately abort the runner so the UI gets the
-            // same run-complete report as for a run aborted during step 1.
+            // Nothing was sent yet: complete the run as aborted before its first step, so the UI
+            // gets a run-complete report, with no step executed and none failed.
             self.run_detail.clear();
-            match self.runner.start(workflow, mode, options, now) {
-                Ok(action) if action.kind == ActionKind::Complete => {
+            match self.runner.start_aborted(workflow, mode, options, reason, now) {
+                Ok(action) => {
                     self.handle_action(action, now);
                     return;
                 }
-                Ok(_) => {}
                 Err(_) => {
                     self.run_workflow = None;
                     self.pending.push(SessionEvent::Run(RunEvent { run: None, messages: Vec::new() }));
@@ -708,13 +788,39 @@ impl Session {
         self.handle_action(action, now);
     }
 
-    /// Re-evaluate the last test run with new diff options.
+    /// Re-evaluate the last test run with new diff options. Same as
+    /// [`Session::reevaluate_snapshot`], [`ReevalJob::compute`] and
+    /// [`Session::apply_reevaluation`] in a row (use those to evaluate off the session lock).
     pub fn reevaluate(&mut self, options: &DiffOptions) -> Option<TestResultView> {
-        let (wf, record) = (self.last_tested.as_ref()?, self.last_record.as_ref()?);
-        let result = evaluate_run(wf, record, options, true);
-        let view = TestResultView::from(&result);
-        self.last_result = Some(result);
+        let outcome = self.reevaluate_snapshot()?.with_options(*options).compute();
+        let view = outcome.view.clone();
+        self.apply_reevaluation(outcome);
         Some(view)
+    }
+
+    /// A copy of what re-evaluating the last test run needs (`None` if there is none). Each
+    /// call takes a new ticket: of several re-evaluations in flight, the last requested wins.
+    pub fn reevaluate_snapshot(&self) -> Option<ReevalJob> {
+        let (workflow, record) = (self.last_tested.as_ref()?, self.last_record.as_ref()?);
+        Some(ReevalJob {
+            workflow: workflow.clone(),
+            record: record.clone(),
+            options: DiffOptions::default(),
+            results_epoch: self.results_epoch,
+            ticket: self.reeval_tickets.fetch_add(1, Ordering::Relaxed) + 1,
+        })
+    }
+
+    /// Store a re-evaluated result as the last result. Returns false, and discards it, if the
+    /// last result changed since the snapshot (a run started or finished) or a re-evaluation
+    /// requested later was already applied.
+    pub fn apply_reevaluation(&mut self, outcome: ReevalOutcome) -> bool {
+        if outcome.results_epoch != self.results_epoch || outcome.ticket <= self.reeval_applied || self.last_record.is_none() {
+            return false;
+        }
+        self.reeval_applied = outcome.ticket;
+        self.last_result = Some(outcome.result);
+        true
     }
 
     /// Expected-vs-actual diff of one step of the last test result.
@@ -856,8 +962,12 @@ impl Session {
             self.handle_disconnect(&msg, now);
             return;
         }
-        // Output read from here on is a reply to this command: never time it before the send.
-        self.arrival_floor = self.arrival_floor.max(now + write_started.elapsed().as_secs_f64());
+        // The write can block (flow control, a read pending on the same handle): the step's wait
+        // starts when the command actually left, and output read from here on is a reply to it,
+        // so it is never timed before the send.
+        let sent_at = now + write_started.elapsed().as_secs_f64();
+        self.runner.mark_sent(sent_at);
+        self.arrival_floor = self.arrival_floor.max(sent_at);
         if self.local_echo {
             let slot = run_slot(self.runner.mode());
             self.append_log(slot, &format!("> {}\n", action.command));
@@ -867,11 +977,6 @@ impl Session {
     fn handle_complete(&mut self, action: RunnerAction) {
         let mode = self.runner.mode();
         let workflow = self.run_workflow.take();
-        if let Some(wf) = &workflow {
-            if mode == RunMode::Baseline || wf.has_baseline() {
-                self.good_source = Some(wf.id.clone());
-            }
-        }
         if let Some(rec) = &action.record {
             self.last_trace = rec.trace.clone();
         }
@@ -889,6 +994,11 @@ impl Session {
         };
         let mut warning = None;
         if mode == RunMode::Baseline {
+            // Only a captured baseline is a reference; a stopped run's partial output is not.
+            self.good_source = Some(match (&workflow, &action.captured_steps) {
+                (Some(wf), Some(_)) => GoodSource::baseline_of(&wf.id),
+                _ => GoodSource::Run,
+            });
             if let Some(steps) = action.captured_steps {
                 self.replace_log(Slot::Good, action.captured_full_log.clone());
                 complete.ran_commands = match &action.record {
@@ -896,37 +1006,50 @@ impl Session {
                     None => steps.len(),
                 };
                 if let Some(wf) = &workflow {
-                    // Start from the workflow as stored now, not the snapshot taken when the run
-                    // started, so a rename or description edit saved during the run survives.
-                    // Only the baseline fields come from the run.
-                    let stored = self.store.load_all().ok().and_then(|all| all.into_iter().find(|w| w.id == wf.id));
-                    if let Some(mut updated) = stored {
-                        let script_text = [&updated.script_text, &wf.script_text]
-                            .into_iter()
-                            .find(|text| script_matches_steps(text, &steps))
-                            .cloned()
-                            .unwrap_or_default();
-                        updated.steps = steps.clone();
-                        updated.known_good_log = action.captured_full_log.clone();
-                        updated.baseline_captured = true;
-                        updated.script_text = script_text;
-                        match self.store.upsert(&mut updated) {
-                            Ok(_) => complete.saved_workflow = Some(updated),
-                            Err(e) => warning = Some(format!("Baseline captured but could not be saved: {e}")),
+                    // Patch the workflow as stored now (under the store lock), not the snapshot
+                    // taken when the run started: a rename or description edit saved during the
+                    // run survives, and a workflow deleted meanwhile (or never saved) is not
+                    // written back. Only the baseline comes from the run.
+                    let log = action.captured_full_log.clone();
+                    let updated = self.store.update_with(&wf.id, |stored| {
+                        if same_steps_ignoring_baselines(&stored.steps, &steps) {
+                            for (step, captured) in stored.steps.iter_mut().zip(&steps) {
+                                step.expected_output = captured.expected_output.clone();
+                                step.has_baseline = captured.has_baseline;
+                            }
+                        } else {
+                            // The run executed the editor's script, which differs from the stored
+                            // one (edits not saved yet): the baseline belongs to the script that
+                            // ran, and that is what the UI shows once the run completes.
+                            stored.steps = steps.clone();
                         }
+                        stored.known_good_log = log;
+                        stored.baseline_captured = true;
+                        if !script_matches_steps(&stored.script_text, &stored.steps) {
+                            stored.script_text =
+                                if script_matches_steps(&wf.script_text, &stored.steps) { wf.script_text.clone() } else { String::new() };
+                        }
+                    });
+                    match updated {
+                        Ok(Some(updated)) => complete.saved_workflow = Some(updated),
+                        Ok(None) => {}
+                        // E.g. workflows.json over the size limit: say so rather than drop it quietly.
+                        Err(e) => warning = Some(format!("Baseline captured but could not be saved: {e}")),
                     }
                 }
                 complete.captured_steps = Some(steps);
             }
         } else if let Some(result) = action.result {
             self.replace_log(Slot::Test, result.full_actual_log.clone());
-            if workflow.as_ref().is_some_and(Workflow::has_baseline) {
+            if let Some(wf) = workflow.as_ref().filter(|wf| wf.has_baseline()) {
                 self.replace_log(Slot::Good, result.full_expected_log.clone());
+                self.good_source = Some(GoodSource::baseline_of(&wf.id));
             }
             complete.result = Some(TestResultView::from(&result));
             self.last_result = Some(result);
             self.last_record = action.record;
             self.last_tested = workflow;
+            self.results_epoch += 1;
         }
         self.run_detail.clear();
         self.run_step = -1;

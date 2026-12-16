@@ -193,6 +193,23 @@ impl WorkflowStore {
         Ok(workflows)
     }
 
+    /// Change the stored workflow `id` in place: load, `f`, stamp `updated_at` and save, all
+    /// under the store lock, so a save or delete in between is neither lost nor undone. Returns
+    /// the updated workflow, or `None` (nothing written) if no workflow has that id.
+    pub fn update_with(&self, id: &str, f: impl FnOnce(&mut Workflow)) -> io::Result<Option<Workflow>> {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut workflows = self.load_unlocked()?;
+        let Some(workflow) = workflows.iter_mut().find(|w| w.id == id) else {
+            return Ok(None);
+        };
+        f(workflow);
+        workflow.id = id.to_string();
+        workflow.updated_at = utc_now_iso();
+        let updated = workflow.clone();
+        self.save_all(&workflows)?;
+        Ok(Some(updated))
+    }
+
     pub fn delete(&self, workflow_id: &str) -> io::Result<Vec<Workflow>> {
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let workflows: Vec<Workflow> = self.load_unlocked()?.into_iter().filter(|w| w.id != workflow_id).collect();

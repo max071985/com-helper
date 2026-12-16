@@ -17,3 +17,5 @@ pub mod serial;
 pub mod session;
 pub mod dto;
 pub mod demo;
+
+pub use session::{ReevalJob, ReevalOutcome, Session};

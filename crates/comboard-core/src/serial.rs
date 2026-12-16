@@ -21,8 +21,18 @@ const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT_MS: u32 = 5_000;
 /// Prefix of the error [`SerialManager::write`] returns for a stalled write; the link stays up.
 pub const WRITE_TIMED_OUT: &str = "Write timed out";
-/// Total time one [`SerialManager::write`] may spend on partial writes before it gives up,
-/// so a slow drip of short writes cannot hold the caller for many write timeouts in a row.
+/// Longest one write call to the port can block: the OS write timeout set on Windows, the
+/// port timeout elsewhere.
+#[cfg(windows)]
+const WRITE_CALL_TIMEOUT: Duration = Duration::from_millis(WRITE_TIMEOUT_MS as u64);
+#[cfg(not(windows))]
+const WRITE_CALL_TIMEOUT: Duration = READ_TIMEOUT;
+/// Total time one [`SerialManager::write`] may take. After a short write, another write call
+/// is started only if it could block for its full [`WRITE_CALL_TIMEOUT`] and still end before
+/// this, so a slow drip of short writes cannot hold the caller for many write timeouts in a
+/// row. (On Windows the two are equal: a short write means the write timeout fired, and it is
+/// reported as stalled at once.) [`SerialManager::send_command`] may first flush a partial
+/// line, a separate write with the same bound.
 const WRITE_STALL_CAP: Duration = Duration::from_millis(5_000);
 
 /// Lock a mutex, ignoring poisoning (release builds abort on panic anyway).
@@ -580,7 +590,7 @@ impl SerialManager {
                 Ok(0) => return timed_out(sent),
                 Ok(n) => {
                     sent += n;
-                    if sent < data.len() && Instant::now() >= deadline {
+                    if sent < data.len() && deadline.saturating_duration_since(Instant::now()) < WRITE_CALL_TIMEOUT {
                         return timed_out(sent);
                     }
                 }

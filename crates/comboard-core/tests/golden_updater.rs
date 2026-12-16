@@ -41,17 +41,12 @@ fn versions_match_python() {
     }
 }
 
-/// The Python goldens plus the two deliberate improvements made in the Rust port:
-/// `chcp 65001` so non-ASCII paths survive (the script is written as UTF-8), and relaunching the
-/// old exe after a failed replace is rolled back, so the user is not left without the app.
+/// The Python goldens (already updated for the swap script's later hardening) plus one line the
+/// Rust port adds: `chcp 65001`, by its System32 path, so non-ASCII paths survive (the script is
+/// written as UTF-8). It must come before the `set` lines that hold the paths.
 fn intended_script_edits(golden: &Value) -> Value {
     let Some(text) = golden.as_str() else { return golden.clone() };
-    let text = text.replacen("@echo off\r\n", "@echo off\r\nchcp 65001 >nul\r\n", 1).replacen(
-        "copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n    exit /b 1",
-        "copy /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n    if exist \"%DST%\" start \"\" \"%DST%\"\r\n    exit /b 1",
-        1,
-    );
-    Value::String(text)
+    Value::String(text.replacen("@echo off\r\n", "@echo off\r\n\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul\r\n", 1))
 }
 
 #[test]

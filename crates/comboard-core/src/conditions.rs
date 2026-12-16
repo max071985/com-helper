@@ -15,7 +15,6 @@
 use std::fmt;
 use std::sync::LazyLock;
 
-use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 
 use crate::diff::{normalize_line_endings, strip_ansi};
@@ -115,7 +114,7 @@ pub struct ConditionTerm {
     pub op: String,
     pub number: f64,
     pub negate: bool,
-    pattern: Option<FancyRegex>,
+    pattern: Option<pyregex::ScaledRegex>,
 }
 
 impl ConditionTerm {
@@ -149,7 +148,7 @@ impl ConditionTerm {
                 (found, if found { "found" } else { "not found" }.into())
             }
             TermKind::Regex => {
-                let re = self.pattern.as_ref().expect("compiled pattern");
+                let re = self.pattern.as_ref().expect("compiled pattern").for_haystack(output);
                 match re.find(output).map_err(|e| self.regex_error(output, &e))? {
                     None => (false, "no match".into()),
                     Some(m) => {
@@ -162,7 +161,7 @@ impl ConditionTerm {
                 }
             }
             TermKind::Value => {
-                let re = self.pattern.as_ref().expect("compiled pattern");
+                let re = self.pattern.as_ref().expect("compiled pattern").for_haystack(output);
                 // The last match counts, so an error part-way must not leave an earlier one.
                 let mut last = None;
                 for caps in re.captures_iter(output) {
@@ -279,8 +278,8 @@ impl Condition {
     }
 }
 
-fn compile_regex(text: &str) -> Result<FancyRegex, ConditionError> {
-    pyregex::compile(text).map_err(|e| ConditionError(format!("Invalid regex {}: {e}.", quote(text))))
+fn compile_regex(text: &str) -> Result<pyregex::ScaledRegex, ConditionError> {
+    pyregex::ScaledRegex::new(text).map_err(|e| ConditionError(format!("Invalid regex {}: {e}.", quote(text))))
 }
 
 fn parse_number(text: &str) -> Result<f64, ConditionError> {
@@ -398,49 +397,60 @@ pub fn explain_condition(source: &str, output: &str, timed_out: bool) -> Result<
 mod tests {
     use super::*;
 
-    /// About 400 KB of log: past the backtracking budget for look-around patterns.
-    fn big_log(tail: &str) -> String {
-        format!("{}{tail}", "line ok\n".repeat(50_000))
+    /// Output on which `BAD` backtracks exponentially, whatever the budget.
+    fn evil(tail: &str) -> String {
+        format!("{}c\n{tail}", "a".repeat(30))
     }
+
+    const BAD: &str = r#"regex "(\w+)+(?=\1)b""#;
 
     #[test]
     fn regex_errors_fail_closed_even_when_negated() {
-        let out = big_log("FAULT 7\n");
-        for src in [r#"not regex "(?<=FAULT )\d""#, r#"regex "(?<=FAULT )\d""#] {
-            let cond = parse_condition(src).unwrap();
+        let out = evil("FAULT 7\n");
+        for src in [format!("not {BAD}"), BAD.to_string()] {
+            let cond = parse_condition(&src).unwrap();
             let err = cond.check(&out, false, true).unwrap_err();
-            assert!(err.contains("too complex for 391 KB of output"), "{err}");
+            assert!(err.contains("too complex for 1 KB of output"), "{err}");
             assert!(!cond.evaluate(&out, false, true), "{src}");
-            let (ok, lines) = explain_condition(src, &out, false).unwrap();
+            let (ok, lines) = explain_condition(&src, &out, false).unwrap();
             assert!(!ok);
             assert!(lines[0].contains("→ false (error: regex"), "{lines:?}");
         }
-        // Small output still evaluates normally.
-        let cond = parse_condition(r#"not regex "(?<=FAULT )\d""#).unwrap();
-        assert_eq!(cond.check("FAULT 7", false, true), Ok(false));
-        assert_eq!(cond.check("all good", false, true), Ok(true));
+        // Without the explosive run it evaluates normally.
+        let cond = parse_condition(&format!("not {BAD}")).unwrap();
+        assert_eq!(cond.check("ab ab", false, true), Ok(true));
+        assert_eq!(cond.check("xbb", false, true), Ok(false));
+    }
+
+    #[test]
+    fn look_around_on_long_output_evaluates() {
+        // About 400 KB: the backtracking budget grows with the output, so an ordinary
+        // look-behind scan does not run out of it.
+        let out = format!("{}FAULT 7\n", "line ok\n".repeat(50_000));
+        assert_eq!(parse_condition(r#"not regex "(?<=FAULT )\d""#).unwrap().check(&out, false, true), Ok(false));
+        assert_eq!(parse_condition(r#"value "(?<!no )FAULT (\d+)" == 7"#).unwrap().check(&out, false, true), Ok(true));
     }
 
     #[test]
     fn value_stops_at_the_first_regex_error() {
         // An error part-way through must not leave the stale first reading (20) as "last".
-        let out = format!("temp=20\n{}", big_log("temp=90\n"));
-        let cond = parse_condition(r#"value "(?<!no )temp=(\d+)" > 50"#).unwrap();
+        let out = format!("temp=20\n{}", evil("temp=90\n"));
+        let cond = parse_condition(r#"value "temp=(\d+)|(\w+)+(?=\2)b" < 50"#).unwrap();
         assert!(cond.check(&out, false, true).is_err());
-        let cond = parse_condition(r#"not value "(?<!no )temp=(\d+)" > 50"#).unwrap();
+        assert_eq!(cond.check("temp=20\n", false, true), Ok(true));
+        let cond = parse_condition(r#"not value "temp=(\d+)|(\w+)+(?=\2)b" < 50"#).unwrap();
         assert!(cond.check(&out, false, true).is_err());
         assert!(!cond.evaluate(&out, false, true));
     }
 
     #[test]
     fn other_terms_can_still_decide_the_result() {
-        let out = big_log("READY\n");
-        let bad = r#"regex "(?<=FAULT )\d""#;
+        let out = evil("READY\n");
         let check = |src: String| parse_condition(&src).unwrap().check(&out, false, true);
-        assert_eq!(check(format!(r#""READY" or {bad}"#)), Ok(true));
-        assert_eq!(check(format!(r#"{bad} or "READY""#)), Ok(true));
-        assert_eq!(check(format!(r#"{bad} and "MISSING""#)), Ok(false));
-        assert!(check(format!(r#"{bad} or "MISSING""#)).is_err());
-        assert!(check(format!(r#""READY" and not {bad}"#)).is_err());
+        assert_eq!(check(format!(r#""READY" or {BAD}"#)), Ok(true));
+        assert_eq!(check(format!(r#"{BAD} or "READY""#)), Ok(true));
+        assert_eq!(check(format!(r#"{BAD} and "MISSING""#)), Ok(false));
+        assert!(check(format!(r#"{BAD} or "MISSING""#)).is_err());
+        assert!(check(format!(r#""READY" and not {BAD}"#)).is_err());
     }
 }
