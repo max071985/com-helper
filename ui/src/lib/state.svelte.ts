@@ -1029,7 +1029,7 @@ class AppState {
     }
     if (!mine) {
       const what = r.mode === "baseline" ? (r.aborted ? "Baseline aborted" : "Baseline captured") : "Test run finished";
-      this.setStatus(`${what} for '${owner?.name}' — select it to see the result`, "warn");
+      this.setStatus(`${what} for '${owner?.name}' (not shown: the editor has another workflow open)`, "warn");
       await this.refreshDiff();
       return;
     }
