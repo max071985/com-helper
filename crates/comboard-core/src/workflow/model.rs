@@ -4,7 +4,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use crate::pyjson::{self, get, get_bool, get_str, get_str_or, py_int, py_str, truthy};
+use crate::pyjson::{self, get, get_bool, get_str, get_str_or, get_text, py_int, py_str, truthy};
 
 pub const DEFAULT_WAIT_MS: i64 = 500;
 pub const MIN_RECORDED_WAIT_MS: i64 = 300;
@@ -143,12 +143,14 @@ impl WorkflowStep {
         Value::Object(m)
     }
 
-    /// Read a step dictionary leniently, exactly like the Python app did.
+    /// Read a step dictionary leniently, like the Python app did, with two exceptions:
+    /// a JSON `null` in a text field reads as empty (not the text `"None"`), and the
+    /// durations are capped at `MAX_DURATION_MS`, the limit the script parser enforces.
     pub fn from_value(data: &Value) -> Self {
-        let int = |key: &str, default: i64| -> i64 {
+        let duration = |key: &str, default: i64| -> i64 {
             match get(data, key) {
                 None => default,
-                Some(v) => py_int(v).map_or(default, |i| i.max(0)),
+                Some(v) => py_int(v).map_or(default, |i| i.clamp(0, MAX_DURATION_MS)),
             }
         };
         let line_ending = match get(data, "line_ending") {
@@ -156,7 +158,7 @@ impl WorkflowStep {
             Some(v) => Some(py_str(v)),
         };
         let mut kind = get_str_or(data, "kind", COMMAND_KIND);
-        let mut arg = get_str(data, "arg", "");
+        let mut arg = get_text(data, "arg", "");
         if kind != COMMAND_KIND && !CONTROL_KINDS.contains(&kind.as_str()) {
             // Written by a newer version: never send it to the board as a command.
             arg = format!("Unsupported step type '{kind}' was skipped");
@@ -167,7 +169,7 @@ impl WorkflowStep {
             on_timeout = "fail".into();
         }
         let expects = match get(data, "expects") {
-            Some(Value::Array(items)) => items.iter().map(py_str).collect(),
+            Some(Value::Array(items)) => items.iter().filter(|v| !v.is_null()).map(py_str).collect(),
             _ => Vec::new(),
         };
         let has_baseline = match get(data, "has_baseline") {
@@ -175,16 +177,16 @@ impl WorkflowStep {
             Some(v) => Some(truthy(v)),
         };
         Self {
-            command: get_str(data, "command", ""),
-            wait_ms: int("wait_ms", DEFAULT_WAIT_MS),
-            expected_output: get_str(data, "expected_output", ""),
+            command: get_text(data, "command", ""),
+            wait_ms: duration("wait_ms", DEFAULT_WAIT_MS),
+            expected_output: get_text(data, "expected_output", ""),
             line_ending,
-            note: get_str(data, "note", ""),
+            note: get_text(data, "note", ""),
             kind,
             arg,
-            until: get_str(data, "until", ""),
-            idle_ms: int("idle_ms", 0),
-            timeout_ms: int("timeout_ms", 0),
+            until: get_text(data, "until", ""),
+            idle_ms: duration("idle_ms", 0),
+            timeout_ms: duration("timeout_ms", 0),
             on_timeout,
             expects,
             compare: get_bool(data, "compare", true),
@@ -284,13 +286,13 @@ impl Workflow {
             },
             name: get_str_or(data, "name", "Untitled Workflow"),
             steps,
-            description: get_str(data, "description", ""),
-            line_ending: get_str(data, "line_ending", "\r\n"),
-            known_good_log: get_str(data, "known_good_log", ""),
+            description: get_text(data, "description", ""),
+            line_ending: get_text(data, "line_ending", "\r\n"),
+            known_good_log: get_text(data, "known_good_log", ""),
             baseline_captured: get_bool(data, "baseline_captured", false),
             created_at: get_str_or(data, "created_at", &now),
             updated_at: get_str_or(data, "updated_at", &now),
-            script_text: get_str(data, "script_text", ""),
+            script_text: get_text(data, "script_text", ""),
         }
     }
 

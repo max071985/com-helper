@@ -321,12 +321,65 @@ pub fn compute_side_by_side_diff(good_text: &str, test_text: &str, opts: &DiffOp
 }
 
 /// A human-readable unified diff report with summary statistics.
+///
+/// Python parity (pinned by `tests/golden/diff.json`): the summary honours every option,
+/// but the body is `difflib.unified_diff` over the display text, so it still lists lines
+/// that `ignore_whitespace` / `ignore_case` / `ignore_timestamps` treat as equal. Exports
+/// should use `format_normalized_diff`, whose body agrees with the verdict.
 pub fn format_unified_diff(good_text: &str, test_text: &str, opts: &DiffOptions, good_label: &str, test_label: &str) -> String {
     let result = compute_side_by_side_diff(good_text, test_text, opts);
     let good: Vec<String> = prepare_lines(good_text, opts).into_iter().map(|p| p.text).collect();
     let test: Vec<String> = prepare_lines(test_text, opts).into_iter().map(|p| p.text).collect();
     let diff_lines = unified_diff(&good, &test, good_label, test_label);
-    let s = result.stats;
+    report_text(&result.stats, diff_lines, good_label, test_label)
+}
+
+/// A unified diff report whose body matches the verdict and the side-by-side view: lines
+/// are paired on the same normalised keys, with the same matcher settings (no autojunk),
+/// so lines the options treat as equal never show up as changes. The original text is
+/// printed. Same layout as `format_unified_diff` (3 lines of context).
+pub fn format_normalized_diff(good_text: &str, test_text: &str, opts: &DiffOptions, good_label: &str, test_label: &str) -> String {
+    let result = compute_side_by_side_diff(good_text, test_text, opts);
+    let good = prepare_lines(good_text, opts);
+    let test = prepare_lines(test_text, opts);
+    let good_keys: Vec<&str> = good.iter().map(|p| p.key.as_str()).collect();
+    let test_keys: Vec<&str> = test.iter().map(|p| p.key.as_str()).collect();
+    let sm = SequenceMatcher::new(&good_keys, &test_keys, false);
+    let mut diff_lines = Vec::new();
+    for (gi, group) in sm.grouped_opcodes(3).into_iter().enumerate() {
+        if gi == 0 {
+            diff_lines.push(format!("--- {good_label}"));
+            diff_lines.push(format!("+++ {test_label}"));
+        }
+        let (first, last) = (group[0], group[group.len() - 1]);
+        diff_lines.push(format!("@@ -{} +{} @@", unified_range(first.i1, last.i2), unified_range(first.j1, last.j2)));
+        for c in group {
+            if c.tag == Tag::Equal {
+                diff_lines.extend(good[c.i1..c.i2].iter().map(|p| format!(" {}", p.text)));
+                continue;
+            }
+            if matches!(c.tag, Tag::Replace | Tag::Delete) {
+                diff_lines.extend(good[c.i1..c.i2].iter().map(|p| format!("-{}", p.text)));
+            }
+            if matches!(c.tag, Tag::Replace | Tag::Insert) {
+                diff_lines.extend(test[c.j1..c.j2].iter().map(|p| format!("+{}", p.text)));
+            }
+        }
+    }
+    report_text(&result.stats, diff_lines, good_label, test_label)
+}
+
+/// A hunk range as `difflib` writes it (`start,length`, 1-based).
+fn unified_range(start: usize, stop: usize) -> String {
+    let length = stop - start;
+    match length {
+        0 => format!("{start},0"),
+        1 => (start + 1).to_string(),
+        _ => format!("{},{length}", start + 1),
+    }
+}
+
+fn report_text(s: &DiffStats, diff_lines: Vec<String>, good_label: &str, test_label: &str) -> String {
     let mut lines = vec![
         format!("# Comparison: {good_label} vs {test_label}"),
         format!(
@@ -385,5 +438,37 @@ mod tests {
         let opts = DiffOptions { diffs_only: true, context_lines: usize::MAX, ..DiffOptions::default() };
         let res = compute_side_by_side_diff("a\nb\nc", "a\nx\nc", &opts);
         assert_eq!(res.stats.changed_lines, 1);
+    }
+
+    #[test]
+    fn normalized_report_body_agrees_with_the_verdict() {
+        let opts = DiffOptions { ignore_whitespace: true, ignore_case: true, ..DiffOptions::default() };
+        let report = format_normalized_diff("  lead\ntrail  \n", "LEAD\ntrail\n", &opts, "A", "B");
+        assert_eq!(report, "# Comparison: A vs B\n# Summary: equal=2, changed=0, missing=0, extra=0, hunks=0\n\nNo differences found.\n");
+
+        // Lines equal after normalisation are context; real changes print the original text.
+        let good = "boot 12:00:01\nver 1.0\nok\n";
+        let test = "boot 13:14:15\nver 1.1\nok\n";
+        let opts = DiffOptions { ignore_timestamps: true, ..DiffOptions::default() };
+        let report = format_normalized_diff(good, test, &opts, "A", "B");
+        assert!(report.contains("@@ -1,3 +1,3 @@\n boot 12:00:01\n-ver 1.0\n+ver 1.1\n ok\n"), "{report}");
+        assert!(report.contains("changed=1"), "{report}");
+    }
+
+    #[test]
+    fn normalized_report_matches_the_python_layout_without_options() {
+        let cases = [("", ""), ("a\n", ""), ("", "b\n"), ("a\nb\nc\n", "a\nx\nc\n"), ("1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\n2\n3\nX\n5\n6\n7\n8\n9\nY\n")];
+        for (good, test) in cases {
+            let opts = DiffOptions::default();
+            assert_eq!(format_normalized_diff(good, test, &opts, "A", "B"), format_unified_diff(good, test, &opts, "A", "B"), "{good:?} {test:?}");
+        }
+    }
+
+    #[test]
+    fn normalized_report_ignores_ansi_only_changes_like_the_verdict() {
+        // A step that fails only on colour codes when strip_ansi is off must show the change.
+        let opts = DiffOptions { strip_ansi: false, ..DiffOptions::default() };
+        let report = format_normalized_diff("ok\n", "\x1b[32mok\x1b[0m\n", &opts, "A", "B");
+        assert!(report.contains("-ok\n+\x1b[32mok\x1b[0m\n"), "{report}");
     }
 }
