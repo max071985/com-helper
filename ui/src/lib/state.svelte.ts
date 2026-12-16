@@ -138,6 +138,10 @@ class AppState {
   private runClosed = false;
   /** Full log of a baseline run of an unsaved workflow (draft or recorded session) and the steps it was captured with. */
   private transientBaseline: { steps: WorkflowStep[]; log: string; eol: string } | null = null;
+  /** Bumped whenever a capture finishes with a new recording. */
+  private recordingSeq = 0;
+  /** The recordingSeq of the recording last loaded into the editor (RECORDED_KEY). */
+  private editorRecordingSeq = -1;
   private stepsSeq = 0;
   private lastWorkflowId: string | undefined;
 
@@ -448,6 +452,7 @@ class AppState {
     this.recorded = e.recorded;
     if (was !== null && e.capture === null) {
       if (e.recorded && e.recorded.count > 0) {
+        this.recordingSeq++;
         if (!this.dirty) this.loadKey(RECORDED_KEY);
         this.setPill(`Recorded ${e.recorded.count} cmd(s) — ready to replay or save`, "info");
       }
@@ -635,6 +640,7 @@ class AppState {
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
+      this.editorRecordingSeq = this.recordingSeq;
       this.editingId = null;
       this.wfName = "Recorded Workflow";
       this.wfDesc = "";
@@ -847,9 +853,10 @@ class AppState {
       return;
     }
     if (!name.trim()) return;
-    if (this.selectedKey === RECORDED_KEY && this.transientBaseline) {
-      // The editor holds a baseline captured by "Run on Good" on the recorded session: save that
-      // (steps and full log), not the backend's recording, which has the recording's outputs.
+    if (this.selectedKey === RECORDED_KEY && this.transientBaseline && this.editorRecordingSeq === this.recordingSeq) {
+      // The editor holds a baseline captured by "Run on Good" on the current recorded session: save
+      // that (steps and full log), not the backend's recording, which has the recording's outputs.
+      // After a newer recording the editor shows an older one, so that falls through to saving the new one.
       const prevName = this.wfName;
       this.wfName = name.trim();
       const wf = await this.saveCurrent();
