@@ -12,6 +12,9 @@
   import ScriptEditor from "./components/dialogs/ScriptEditor.svelte";
   import TraceDialog from "./components/dialogs/TraceDialog.svelte";
   import UpdatesDialog from "./components/dialogs/UpdatesDialog.svelte";
+  import HelpDialog from "./components/dialogs/HelpDialog.svelte";
+  import HelpOverlay from "./components/HelpOverlay.svelte";
+  import { helpTip } from "./lib/help-tooltip.svelte";
 
   let good: LogPane | undefined = $state();
   let test: LogPane | undefined = $state();
@@ -40,6 +43,10 @@
 
   // Persist UI preferences (debounced inside scheduleSave).
   $effect(() => { app.scheduleSave(app.uiSettings()); });
+  $effect(() => {
+    helpTip.enabled = app.hoverHelp;
+    document.documentElement.dataset.hoverHelp = app.hoverHelp ? "on" : "off";
+  });
 
   // In aligned diff mode both panes scroll together.
   function sync(from: "good" | "test", top: number) {
@@ -48,6 +55,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.key === "F1") {
+      e.preventDefault();
+      app.helpOpen = !app.helpOpen;
+      return;
+    }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
       e.preventDefault();
       // Same as the disabled Save button: a baseline run would overwrite a save made meanwhile.
@@ -87,6 +99,8 @@
   <ScriptEditor open={app.editorOpen} workflow={app.editorWorkflow} script={app.editorScript} sample={app.editorSample} defaultWait={500}
     onApply={(text, steps) => app.applyScript(text, steps)} onClose={() => (app.editorOpen = false)} />
 {/if}
+<HelpDialog open={app.helpOpen} onClose={() => (app.helpOpen = false)} />
+<HelpOverlay />
 
 <style>
   .app { height: 100%; display: flex; flex-direction: column; }

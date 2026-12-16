@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, type Slot } from "../../lib/api";
+  import { help } from "../../lib/help-tooltip.svelte";
   import { stripAnsi } from "../../lib/logbuffer.svelte";
   import { app } from "../../lib/state.svelte";
   import Modal from "../Modal.svelte";
@@ -139,16 +140,21 @@
 
 <section class="pane" class:rec={recording}>
   <header>
-    <div class="ttl"><strong>{title}</strong><span class="muted sub">{subtitle}</span></div>
+    <div class="ttl"><strong use:help={{ id: slot === "good" ? "goodPane" : "testPane", label: true }}>{title}</strong><span class="muted sub">{subtitle}</span></div>
     <span class="muted count">{buf.count} line{buf.count === 1 ? "" : "s"}</span>
     {#if recording}<span class="reccnt">● {app.recordingCount} cmd(s)</span>{/if}
     <div class="acts">
-      <button class="rec" class:active={recording} disabled={app.busy || !app.inTauri}
+      <button class="rec" class:active={recording} disabled={app.busy || app.detecting || !app.inTauri}
+        use:help={{ id: "recordBtn", disabledReason: app.busy ? "A workflow is running" : app.detecting ? "Baud detection is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}
         onclick={() => app.toggleCapture(slot)}>{recording ? "■ Stop" : "● Record"}</button>
-      <button onclick={() => app.loadLog(slot)} disabled={!canEdit}>Load…</button>
-      <button onclick={() => app.saveLog(slot)} disabled={!canSave}>Save…</button>
-      <button onclick={paste} disabled={!canEdit}>Paste</button>
-      <button onclick={() => app.setLogText(slot, "")} disabled={!canClear}>Clear</button>
+      <button onclick={() => app.loadLog(slot)} disabled={!canEdit}
+        use:help={{ id: "loadLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : undefined }}>Load…</button>
+      <button onclick={() => app.saveLog(slot)} disabled={!canSave}
+        use:help={{ id: "saveLog", disabledReason: !app.inTauri ? "Available in the desktop app" : buf.count === 0 ? "Log is empty" : undefined }}>Save…</button>
+      <button onclick={paste} disabled={!canEdit}
+        use:help={{ id: "pasteLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : undefined }}>Paste</button>
+      <button onclick={() => app.setLogText(slot, "")} disabled={!canClear}
+        use:help={{ id: "clearLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : buf.count === 0 ? "Log is already empty" : undefined }}>Clear</button>
     </div>
   </header>
 
@@ -179,6 +185,7 @@
   <footer>
     <span class="prompt mono">&gt;</span>
     <input type="text" class="mono" bind:value={entry} onkeydown={onKey} disabled={!enabled}
+      use:help={{ id: "cliInput", disabledReason: !enabled ? (app.connected ? "Disabled while running or recording the other board" : "Connect to a board first") : undefined }}
       placeholder={enabled ? "Type a command, Enter to send (↑/↓ history)" : app.connected ? "Disabled while running or recording the other board" : "Connect to send commands"}
       aria-label="{title} command" spellcheck="false" autocomplete="off" />
     <button onclick={submit} disabled={!enabled}>Send</button>

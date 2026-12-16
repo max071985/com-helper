@@ -13,6 +13,7 @@ pub mod pyregex;
 pub mod pytext;
 pub mod seqmatch;
 pub mod updater;
+pub mod autobaud;
 pub mod serial;
 pub mod session;
 pub mod dto;
