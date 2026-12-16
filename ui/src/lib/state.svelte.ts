@@ -99,6 +99,12 @@ class AppState {
   stepsInfo = $state.raw<StepsDescription | null>(null);
   selectedStep = $state<number | null>(null);
   panelOpen = $state(false);
+  /** True while editing a brand-new, never-saved workflow started by "+ New". */
+  draft = $state(false);
+  /** Bumped by newWorkflow(); the panel focuses + selects the Name input. */
+  nameFocusReq = $state(0);
+  private prevKey: string | null = null;
+  private closing = false;
   wfStatus = $state<Pill>({ text: "No workflow selected", tone: "neutral" });
   lastResult = $state.raw<TestResultView | null>(null);
   lastTrace = $state.raw<string[]>([]);
@@ -129,6 +135,7 @@ class AppState {
     return this.diff !== null && this.diffFresh && this.capture === null && this.run === null && this.bothLogs;
   }
   get updateAvailable(): boolean { return this.updateResult?.update_available ?? false; }
+  get isNewDraft(): boolean { return this.draft; }
   get hasSteps(): boolean { return this.editSteps.length > 0; }
   get canRun(): boolean { return this.connected && !this.run && this.capture === null && this.hasSteps; }
   cliEnabled(slot: Slot): boolean {
@@ -310,12 +317,13 @@ class AppState {
   }
 
   /** Write any pending settings now (also called when the window is closing). */
-  flushSave(): void {
+  flushSave(): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     const ui = this.pendingUi;
     this.pendingUi = null;
-    if (ui) api.saveUiSettings(ui).catch((e) => this.fail("Saving settings", e));
+    if (!ui) return Promise.resolve();
+    return api.saveUiSettings(ui).then(() => {}, (e) => this.fail("Saving settings", e));
   }
 
   applyTheme(): void {
@@ -585,6 +593,7 @@ class AppState {
 
   loadKey(key: string | null): void {
     this.dirty = false;
+    this.draft = false;
     this.selectedKey = key;
     this.clearResult();
     if (key === RECORDED_KEY && this.recorded) {
@@ -620,6 +629,8 @@ class AppState {
 
   async newWorkflow(): Promise<void> {
     if (!(await this.discardOk())) return;
+    if (!this.draft) this.prevKey = this.selectedKey;
+    this.draft = true;
     this.dirty = false;
     this.editingId = null;
     this.selectedKey = null;
@@ -630,6 +641,26 @@ class AppState {
     this.clearResult();
     this.setPill("Editing new workflow", "neutral");
     this.panelOpen = true;
+    this.nameFocusReq++;
+  }
+
+  /** Close the editor panel; a never-saved draft is discarded (after confirming) and the previous selection restored. */
+  async closePanel(): Promise<boolean> {
+    if (this.run) { this.panelOpen = false; return true; }
+    if (this.closing) return false;
+    this.closing = true;
+    try {
+      if (this.draft) {
+        if (!(await this.discardOk())) return false;
+        const k = this.prevKey;
+        const ok = (k === RECORDED_KEY && (this.recorded?.count ?? 0) > 0) ||
+          (k !== null && k !== RECORDED_KEY && this.workflows.some((w) => w.id === k));
+        this.loadKey(ok ? k : null);
+        this.prevKey = null;
+      }
+      this.panelOpen = false;
+      return true;
+    } finally { this.closing = false; }
   }
 
   private async workflowFromEditor(id: string, name: string, createdAt: string, description: string): Promise<Workflow> {
@@ -695,7 +726,9 @@ class AppState {
     if (!(await this.confirm(`Delete workflow '${ex.name}'?`, "Delete Workflow"))) return;
     try {
       this.workflows = await api.deleteWorkflow(ex.id);
-      this.loadKey(this.workflows[0]?.id ?? null);
+      this.loadKey(null);
+      this.panelOpen = false;
+      this.setStatus(`Deleted workflow '${ex.name}'`, "ok");
     } catch (e) { this.fail("Deleting workflow", e); }
   }
 
@@ -707,6 +740,7 @@ class AppState {
   }
 
   async importWorkflow(): Promise<void> {
+    if (!(await this.discardOk())) return;
     try {
       const wf = await api.importWorkflow();
       if (!wf) return;
@@ -731,6 +765,7 @@ class AppState {
       return;
     }
     if (!name.trim()) return;
+    if (!(await this.discardOk())) return;
     try {
       const wf = await api.saveRecorded(name.trim());
       await this.reloadWorkflows();
@@ -749,7 +784,7 @@ class AppState {
     if (w !== "") {
       const n = Number(w);
       if (Number.isInteger(n) && n >= 0) wait = n;
-      else await this.alert("Wait (ms) must be a non-negative integer.", "Invalid Wait Time");
+      else { await this.alert("Wait (ms) must be a non-negative integer.", "Invalid Wait Time"); return null; }
     }
     try {
       const step = { ...(await api.parseStepLine(cmd, wait)) };
@@ -773,11 +808,11 @@ class AppState {
     return true;
   }
 
-  async updateStep(line: string, wait: string, note: string): Promise<void> {
+  async updateStep(line: string, wait: string, note: string): Promise<boolean> {
     const idx = this.selectedStep;
-    if (idx === null || idx >= this.editSteps.length) return;
+    if (idx === null || idx >= this.editSteps.length) return false;
     const nw = await this.parseEntry(line, wait, note);
-    if (!nw) return;
+    if (!nw) return false;
     const old = this.editSteps[idx];
     let updated: WorkflowStep;
     if (isCommand(nw) && isCommand(old)) {
@@ -794,6 +829,7 @@ class AppState {
     this.setSteps(next);
     this.dirty = true;
     this.lastResult = null;
+    return true;
   }
 
   removeStep(): void {
@@ -871,7 +907,7 @@ class AppState {
       if (d.compile_error) {
         await this.alert(
           `This workflow's script has a problem:\n\n${d.compile_error.message}\n\n` +
-            "Open Steps ▾ → Script Editor… to fix it (✓ Check Script shows the exact line).",
+            "Click ✎ Edit → Script Editor… to fix it (✓ Check Script shows the exact line).",
           "Script Error", "error",
         );
         return;

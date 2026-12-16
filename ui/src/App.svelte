@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import { app } from "./lib/state.svelte";
   import ConnectionBar from "./components/main/ConnectionBar.svelte";
   import DiffBar from "./components/main/DiffBar.svelte";
@@ -14,7 +16,27 @@
   let good: LogPane | undefined = $state();
   let test: LogPane | undefined = $state();
 
-  onMount(() => { void app.init(); });
+  onMount(() => {
+    void app.init();
+    // Guard against silently losing unsaved workflow edits when the window closes.
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    if (app.inTauri) {
+      getCurrentWindow().onCloseRequested(async (e) => {
+        try {
+          if (app.dirty) {
+            const name = app.wfName.trim() || "workflow";
+            const ok = await ask(`Discard unsaved changes to '${name}' and quit?`, {
+              title: "Unsaved Changes", kind: "warning", okLabel: "Discard and Quit", cancelLabel: "Keep Editing",
+            });
+            if (!ok) { e.preventDefault(); return; }
+          }
+          await app.flushSave();
+        } catch { /* never block closing on a guard failure */ }
+      }).then((u) => { if (disposed) u(); else unlisten = u; }).catch(() => {});
+    }
+    return () => { disposed = true; unlisten?.(); };
+  });
 
   // Persist UI preferences (debounced inside scheduleSave).
   $effect(() => { app.scheduleSave(app.uiSettings()); });
@@ -36,7 +58,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onbeforeunload={() => app.flushSave()} onpagehide={() => app.flushSave()} />
+<svelte:window onkeydown={onKey} onbeforeunload={() => { void app.flushSave(); }} onpagehide={() => { void app.flushSave(); }} />
 
 <div class="app">
   {#if !app.inTauri}

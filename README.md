@@ -46,7 +46,7 @@ This runs `npm ci` if needed, builds `target\release\COMBoardDiff.exe`, and asse
 3. **Record Actions & Replay as Custom Workflow**:
    - Click **● Record** on **Known-Good Board**, run your CLI commands in the board's terminal, then click **■ Stop**.
    - Click **Save Recorded…** to name and save the recorded command sequence and expected outputs as a reusable custom workflow.
-   - Click **Steps ▾** to view, add, edit, reorder, import/export, or bulk-edit commands in the **Script Editor…**.
+   - Click **+ New** to start a workflow, or **✎ Edit** to open the selected one. The editor lets you add, edit, reorder and export steps, or bulk-edit them in the **Script Editor…**. Close it with the red **✕** or Esc. Use **Import…** to load a workflow file.
 4. **Automate with Scripts**: scripts can wait for the board and react to its output:
    - `@until "> "` finishes a command as soon as the text appears. `@idle 500` waits until the board goes quiet. `@timeout 10m` is the limit for long pipelines.
    - `@if` / `@elif` / `@else` / `@end` branch on the last command's output. `@repeat N` / `@break` loop and retry.

@@ -28,9 +28,10 @@ CLI Commands, Workflows & Unit Tests
 - Record & Replay  : Click "● Record" on Known-Good Board, send your CLI
   commands, then click "■ Stop". Click "Save Recorded…" to save the
   commands and expected outputs as a named custom workflow.
-- Build & Edit     : Click "Steps ▾" to view, add, edit, reorder, or
-  import/export workflow commands, or open "Script Editor…" to bulk-edit
-  them as a script.
+- Build & Edit     : Click "+ New" to start a workflow, or "✎ Edit" to open
+  the selected one. Add, edit, reorder or export its steps, or open
+  "Script Editor…" to bulk-edit them as a script. Close the editor with
+  the red "✕" or Esc. "Import…" loads a workflow file.
 - Smart Scripts    : Scripts can wait for the board and react to it:
     @until "> "         finish a command when this text appears
     @idle 500           finish when the board is quiet for 500 ms
