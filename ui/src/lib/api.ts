@@ -320,21 +320,35 @@ export interface UiSettings {
 
 // ---------------------------------------------------------------- session commands
 
+let sessionQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Invoke a session-changing command after every earlier one has finished. The backend runs commands
+ * concurrently, so two calls in flight (a line-ending change and a send, a stop and a run) could reach
+ * the session in either order; this keeps the order they were made in. A failed call does not block
+ * the ones after it. Only raw invokes go through here, never code that itself awaits a queued call.
+ */
+function sessionInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const p = sessionQueue.then(() => invoke<T>(cmd, args));
+  sessionQueue = p.then(() => {}, () => {});
+  return p;
+}
+
 export const api = {
   /** Full state, for startup and resync. */
   getSnapshot: () => invoke<SessionSnapshot>("get_snapshot"),
   listPorts: () => invoke<PortInfo[]>("list_ports"),
-  connect: (config: SerialConfig) => invoke<void>("connect", { config }),
-  disconnect: () => invoke<void>("disconnect"),
+  connect: (config: SerialConfig) => sessionInvoke<void>("connect", { config }),
+  disconnect: () => sessionInvoke<void>("disconnect"),
   /** Line ending for typed commands and recordings; local echo of "> cmd" lines into the log. */
   configureSession: (lineEnding: string, localEcho: boolean) =>
-    invoke<void>("configure_session", { lineEnding, localEcho }),
+    sessionInvoke<void>("configure_session", { lineEnding, localEcho }),
   /** Start recording into `slot` (clears that log) or stop if it is already recording. Needs a connection. */
-  toggleCapture: (slot: Slot) => invoke<void>("toggle_capture", { slot }),
+  toggleCapture: (slot: Slot) => sessionInvoke<void>("toggle_capture", { slot }),
   /** Send a typed command from a pane (adds history, local echo, records if capturing). */
-  sendCommand: (slot: Slot, command: string) => invoke<void>("send_command", { slot, command }),
+  sendCommand: (slot: Slot, command: string) => sessionInvoke<void>("send_command", { slot, command }),
   /** Replace a pane's log (load file / paste / clear). */
-  setLog: (slot: Slot, text: string) => invoke<void>("set_log", { slot, text }),
+  setLog: (slot: Slot, text: string) => sessionInvoke<void>("set_log", { slot, text }),
   /** Side-by-side diff of the two current logs. */
   diff: (options: DiffOptions) => invoke<DiffView>("diff", { options }),
   /** Unified-diff export text ("# Comparison: Known-Good Board vs Test Board ..."). */
@@ -347,8 +361,8 @@ export const api = {
    * workflow has a baseline, sets the Good log to the workflow's known-good output.
    */
   runWorkflow: (workflow: Workflow, mode: RunMode, options: DiffOptions) =>
-    invoke<void>("run_workflow", { workflow, mode, options }),
-  stopRun: () => invoke<void>("stop_run"),
+    sessionInvoke<void>("run_workflow", { workflow, mode, options }),
+  stopRun: () => sessionInvoke<void>("stop_run"),
   /** Re-evaluate the last test run with new diff options (null if there is none). */
   reevaluate: (options: DiffOptions) => invoke<TestResultView | null>("reevaluate", { options }),
   /** Expected-vs-actual diff of one step of the last test result. */
