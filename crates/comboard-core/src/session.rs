@@ -6,6 +6,8 @@
 //! `_handle_serial_disconnect`, `_handle_runner_action`, `start_capture`,
 //! `send_board_command`, `run_selected_workflow`).
 
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,6 +20,13 @@ use crate::workflow::{
     ActionKind, RecordedSession, RunMode, WorkflowStep, RunRecord, RunnerAction, SessionRecorder, Workflow, WorkflowRunner, WorkflowTestResult,
     compile_program, evaluate_run, format_test_report, script_matches_steps,
 };
+
+/// How long the line must have been silent before a run sends its first command.
+const PRE_RUN_QUIET_S: f64 = 0.3;
+/// Longest a run waits for that silence; after this it starts anyway.
+const PRE_RUN_QUIET_MAX_S: f64 = 3.0;
+/// Run detail shown while a run waits for the line to go quiet.
+const PRE_RUN_DETAIL: &str = "waiting for the board to go quiet";
 
 /// Which log pane something belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +214,20 @@ pub struct History {
     pub test: Vec<String>,
 }
 
+/// A run that was requested while the board was still printing. It starts once the line has
+/// been quiet for [`PRE_RUN_QUIET_S`] (or after [`PRE_RUN_QUIET_MAX_S`]), so leftover output is
+/// not captured as the reply to step 1.
+struct PendingRun {
+    workflow: Workflow,
+    mode: RunMode,
+    options: DiffOptions,
+    deadline: f64,
+}
+
+fn run_slot(mode: RunMode) -> Slot {
+    if mode == RunMode::Baseline { Slot::Good } else { Slot::Test }
+}
+
 /// The app's live state.
 pub struct Session {
     serial: SerialManager,
@@ -232,6 +255,15 @@ pub struct Session {
     pending: Vec<SessionEvent>,
     /// The current link loss (or user disconnect) was already handled; later reports of it are no-ops.
     link_down: bool,
+    /// A requested run waiting for the line to go quiet.
+    pre_run: Option<PendingRun>,
+    /// Arrival time (session seconds) of the latest serial output.
+    last_rx_at: Option<f64>,
+    /// Lower bound for arrival times: the latest one handed out, or the latest command sent.
+    arrival_floor: f64,
+    /// Id of the workflow whose run or baseline filled the Known-Good pane; `None` when the
+    /// pane holds something else (a loaded or pasted log, a recording, terminal output).
+    good_source: Option<String>,
 }
 
 impl Session {
@@ -262,6 +294,10 @@ impl Session {
             status: StatusInfo { text: "Disconnected".into(), tone: StatusTone::Idle },
             pending: Vec::new(),
             link_down: true,
+            pre_run: None,
+            last_rx_at: None,
+            arrival_floor: f64::MIN,
+            good_source: None,
         }
     }
 
@@ -332,13 +368,20 @@ impl Session {
         }
     }
 
+    /// A run is in progress, or waiting for the line to go quiet before it starts.
+    fn run_active(&self) -> bool {
+        self.runner.is_running() || self.pre_run.is_some()
+    }
+
     fn run_state(&self) -> Option<RunState> {
-        if !self.runner.is_running() {
-            return None;
-        }
+        let mode = match &self.pre_run {
+            Some(p) => p.mode,
+            None if self.runner.is_running() => self.runner.mode(),
+            None => return None,
+        };
         let wf = self.run_workflow.as_ref()?;
         Some(RunState {
-            mode: self.runner.mode(),
+            mode,
             workflow_id: wf.id.clone(),
             step_index: self.run_step,
             total: wf.steps.len(),
@@ -360,7 +403,7 @@ impl Session {
 
     /// Open the port.
     pub fn connect(&mut self, config: &SerialConfig, now: f64) -> Result<(), String> {
-        if self.runner.is_running() {
+        if self.run_active() {
             self.abort_run("Disconnected by user", now);
         }
         if self.capture.is_some() {
@@ -377,7 +420,7 @@ impl Session {
 
     /// Close the port, aborting a run and stopping a recording.
     pub fn disconnect(&mut self, now: f64) {
-        if self.runner.is_running() {
+        if self.run_active() {
             self.abort_run("Disconnected by user", now);
         }
         if self.capture.is_some() {
@@ -403,7 +446,7 @@ impl Session {
             self.stop_capture();
             return Ok(());
         }
-        if self.runner.is_running() {
+        if self.run_active() {
             return Err("Cannot record while a workflow is running.".into());
         }
         if self.capture.is_some() {
@@ -415,6 +458,9 @@ impl Session {
         self.terminal_slot = None;
         self.recorder.start(Some(&self.line_ending));
         self.replace_log(slot, String::new());
+        if slot == Slot::Good {
+            self.good_source = None;
+        }
         self.capture = Some(slot);
         let port = self.serial.current_config().map(|c| format!(" on {}", c.port)).unwrap_or_default();
         self.set_status(format!("Recording {}{port}…", slot.label()), StatusTone::Recording);
@@ -440,7 +486,7 @@ impl Session {
         if !self.serial.is_connected() {
             return Err("Not connected to a serial port.".into());
         }
-        if self.runner.is_running() {
+        if self.run_active() {
             return Err("A workflow is running.".into());
         }
         if self.capture.is_some_and(|c| c != slot) {
@@ -448,6 +494,7 @@ impl Session {
         }
         let cmd = command.trim_end_matches(['\r', '\n']).to_string();
         let eol = self.line_ending.clone();
+        let write_started = Instant::now();
         if let Err(e) = self.serial.send_command(&cmd, &eol) {
             if e.starts_with(crate::serial::WRITE_TIMED_OUT) {
                 // Flow control stalled the write: the link is still up.
@@ -457,6 +504,13 @@ impl Session {
             let msg = format!("Write failed ({e})");
             self.handle_disconnect(&msg, now);
             return Err(msg);
+        }
+        // The write can block (flow control, a pending read on the same handle): time the
+        // recording from when the command actually left, not from when it was requested.
+        let sent_at = now + write_started.elapsed().as_secs_f64();
+        self.arrival_floor = self.arrival_floor.max(sent_at);
+        if slot == Slot::Good {
+            self.good_source = None;
         }
         if !cmd.is_empty() {
             let hist = self.history_mut(slot);
@@ -470,7 +524,7 @@ impl Session {
             self.append_log(slot, &format!("> {cmd}\n"));
         }
         if self.capture == Some(slot) && self.recorder.is_recording() {
-            self.recorder.record_command(&cmd, Some(&eol), now);
+            self.recorder.record_command(&cmd, Some(&eol), sent_at);
             self.pending.push(SessionEvent::Capture(self.capture_event()));
         } else if self.capture.is_none() {
             self.terminal_slot = Some(slot);
@@ -483,10 +537,13 @@ impl Session {
 
     /// Replace a pane's log (load file / paste / clear).
     pub fn set_log(&mut self, slot: Slot, text: &str) -> Result<(), String> {
-        if self.runner.is_running() {
+        if self.run_active() {
             return Err("Cannot change logs while a workflow is running.".into());
         }
         self.replace_log(slot, text.into());
+        if slot == Slot::Good {
+            self.good_source = None;
+        }
         Ok(())
     }
 
@@ -509,7 +566,7 @@ impl Session {
         if !self.serial.is_connected() {
             return Err("Not connected to a serial port.".into());
         }
-        if self.runner.is_running() {
+        if self.run_active() {
             return Err("A workflow is already running.".into());
         }
         if self.capture.is_some() {
@@ -521,24 +578,71 @@ impl Session {
         if let Err(e) = compile_program(&workflow.steps) {
             return Err(ScriptErrorInfo::new(&e, &workflow.steps).message);
         }
+        // Output that arrived before the run belongs where it would have gone anyway, not to
+        // step 1; a link loss reported meanwhile is handled as usual.
+        self.process_serial_events(now);
+        if self.link_down || !self.serial.is_connected() {
+            return Err("Not connected to a serial port.".into());
+        }
+        // A stalled write may have left half a command on the board: terminate that line now
+        // so its reply is absorbed by the quiet wait below instead of landing in step 1.
+        match self.serial.flush_partial_line(&workflow.line_ending) {
+            Ok(true) => self.last_rx_at = Some(now),
+            Ok(false) => {}
+            Err(e) if e.starts_with(crate::serial::WRITE_TIMED_OUT) => return Err(e),
+            Err(e) => {
+                let msg = format!("Write failed ({e})");
+                self.handle_disconnect(&msg, now);
+                return Err(msg);
+            }
+        }
         self.terminal_slot = None;
         self.last_result = None;
         self.last_record = None;
         self.last_tested = None;
         self.last_trace.clear();
         match mode {
-            RunMode::Baseline => self.replace_log(Slot::Good, String::new()),
+            RunMode::Baseline => {
+                self.replace_log(Slot::Good, String::new());
+                self.good_source = Some(workflow.id.clone());
+            }
             _ => {
                 self.replace_log(Slot::Test, String::new());
                 if workflow.has_baseline() {
                     let expected = if workflow.known_good_log.is_empty() { workflow.combined_expected_output() } else { workflow.known_good_log.clone() };
                     self.replace_log(Slot::Good, expected);
+                    self.good_source = Some(workflow.id.clone());
+                } else if self.good_source.as_ref().is_some_and(|id| *id != workflow.id) {
+                    // The pane holds another workflow's run: comparing against it is meaningless.
+                    // A log the user loaded or pasted is kept as a reference.
+                    self.replace_log(Slot::Good, String::new());
+                    self.good_source = None;
                 }
             }
         }
         self.run_step = -1;
         self.run_detail.clear();
         self.run_workflow = Some(workflow.clone());
+        let pending = PendingRun { workflow, mode, options, deadline: now + PRE_RUN_QUIET_MAX_S };
+        if self.line_is_quiet(now) {
+            return self.begin_run(pending, now);
+        }
+        self.run_detail = PRE_RUN_DETAIL.into();
+        self.pre_run = Some(pending);
+        self.set_status("Waiting for the board to go quiet before step 1…", StatusTone::Busy);
+        self.pending.push(SessionEvent::Run(RunEvent { run: self.run_state(), messages: Vec::new() }));
+        Ok(())
+    }
+
+    /// No serial output for at least [`PRE_RUN_QUIET_S`].
+    fn line_is_quiet(&self, now: f64) -> bool {
+        self.last_rx_at.is_none_or(|t| now - t >= PRE_RUN_QUIET_S)
+    }
+
+    /// Start the runner and send the first command.
+    fn begin_run(&mut self, pending: PendingRun, now: f64) -> Result<(), String> {
+        let PendingRun { workflow, mode, options, .. } = pending;
+        self.run_detail.clear();
         match self.runner.start(workflow, mode, options, now) {
             Ok(action) => {
                 self.pending.push(SessionEvent::Run(RunEvent { run: self.run_state(), messages: Vec::new() }));
@@ -552,14 +656,51 @@ impl Session {
         }
     }
 
+    /// Start a run that was waiting for quiet once the line is quiet or the wait is capped.
+    /// Returns whether it started.
+    fn poll_pre_run(&mut self, now: f64) -> bool {
+        let Some(deadline) = self.pre_run.as_ref().map(|p| p.deadline) else {
+            return false;
+        };
+        if !self.line_is_quiet(now) && now < deadline {
+            return false;
+        }
+        let Some(pending) = self.pre_run.take() else {
+            return false;
+        };
+        if let Err(e) = self.begin_run(pending, now) {
+            self.pending.push(SessionEvent::Run(RunEvent { run: None, messages: vec![e.clone()] }));
+            self.set_status(e, StatusTone::Error);
+        }
+        true
+    }
+
     /// Abort the current run.
     pub fn stop_run(&mut self, now: f64) {
-        if self.runner.is_running() {
+        if self.run_active() {
             self.abort_run("Stopped by user", now);
         }
     }
 
     fn abort_run(&mut self, reason: &str, now: f64) {
+        if let Some(PendingRun { workflow, mode, options, .. }) = self.pre_run.take() {
+            // Nothing was sent yet. Start and immediately abort the runner so the UI gets the
+            // same run-complete report as for a run aborted during step 1.
+            self.run_detail.clear();
+            match self.runner.start(workflow, mode, options, now) {
+                Ok(action) if action.kind == ActionKind::Complete => {
+                    self.handle_action(action, now);
+                    return;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    self.run_workflow = None;
+                    self.pending.push(SessionEvent::Run(RunEvent { run: None, messages: Vec::new() }));
+                    self.idle_status();
+                    return;
+                }
+            }
+        }
         if !self.runner.is_running() {
             return;
         }
@@ -599,24 +740,53 @@ impl Session {
 
     /// Process serial input and runner timers; call about every 40 ms.
     pub fn poll(&mut self, now: f64) -> Vec<SessionEvent> {
-        for event in self.serial.drain_events() {
-            match event {
-                SerialEvent::Data(chunk) => self.handle_data(&chunk, now),
-                SerialEvent::Disconnected(m) => self.handle_disconnect(&format!("Port disconnected ({m})"), now),
-                SerialEvent::Error(m) => self.handle_disconnect(&format!("Serial error: {m}"), now),
-            }
-        }
-        if self.runner.is_running() {
+        self.process_serial_events(now);
+        // The tick that starts a run is not also its first tick: give the reply a poll first.
+        let started = self.poll_pre_run(now);
+        if self.runner.is_running() && !started {
             let action = self.runner.tick(now);
             self.handle_action(action, now);
         }
         self.take_events()
     }
 
+    /// Route everything the reader reported since the last call.
+    fn process_serial_events(&mut self, now: f64) {
+        let events = self.serial.drain_events();
+        let received = Instant::now();
+        for event in events {
+            match event {
+                SerialEvent::Data { text, at } => {
+                    let at = self.arrival_time(now, received, at);
+                    self.handle_data(&text, at);
+                }
+                SerialEvent::Disconnected(m) => self.handle_disconnect(&format!("Port disconnected ({m})"), now),
+                SerialEvent::Error(m) => self.handle_disconnect(&format!("Serial error: {m}"), now),
+            }
+        }
+    }
+
+    /// Session time at which the reader received a chunk: `now` minus how long the chunk
+    /// waited in the queue, never later than `now`, never earlier than an earlier chunk or the
+    /// latest command sent. Output timing (idle / settle windows, recorded waits) then does not
+    /// depend on when the poll happened to run.
+    fn arrival_time(&mut self, now: f64, received: Instant, at: Instant) -> f64 {
+        let age = received.saturating_duration_since(at).as_secs_f64();
+        let t = (now - age).max(self.arrival_floor).min(now);
+        self.arrival_floor = self.arrival_floor.max(t);
+        t
+    }
+
+    /// `now` is the chunk's arrival time.
     fn handle_data(&mut self, chunk: &str, now: f64) {
-        if self.runner.is_running() {
+        self.last_rx_at = Some(self.last_rx_at.map_or(now, |t| t.max(now)));
+        if let Some(p) = &self.pre_run {
+            // Still waiting for quiet before step 1: show it, but it is not part of the run.
+            let slot = run_slot(p.mode);
+            self.append_log(slot, chunk);
+        } else if self.runner.is_running() {
             self.runner.feed_output(chunk, now);
-            let slot = if self.runner.mode() == RunMode::Baseline { Slot::Good } else { Slot::Test };
+            let slot = run_slot(self.runner.mode());
             self.append_log(slot, chunk);
         } else if let Some(slot) = self.capture {
             self.append_log(slot, chunk);
@@ -631,7 +801,7 @@ impl Session {
             return;
         }
         self.link_down = true;
-        if self.runner.is_running() {
+        if self.run_active() {
             self.abort_run(message, now);
         }
         if self.capture.is_some() {
@@ -674,6 +844,7 @@ impl Session {
         if action.messages.is_empty() {
             self.pending.push(SessionEvent::Run(RunEvent { run: self.run_state(), messages: Vec::new() }));
         }
+        let write_started = Instant::now();
         if let Err(e) = self.serial.send_command(&action.command, &action.line_ending) {
             if e.starts_with(crate::serial::WRITE_TIMED_OUT) {
                 // Flow control stalled the write: stop the run but keep the link up.
@@ -685,8 +856,10 @@ impl Session {
             self.handle_disconnect(&msg, now);
             return;
         }
+        // Output read from here on is a reply to this command: never time it before the send.
+        self.arrival_floor = self.arrival_floor.max(now + write_started.elapsed().as_secs_f64());
         if self.local_echo {
-            let slot = if self.runner.mode() == RunMode::Baseline { Slot::Good } else { Slot::Test };
+            let slot = run_slot(self.runner.mode());
             self.append_log(slot, &format!("> {}\n", action.command));
         }
     }
@@ -694,6 +867,11 @@ impl Session {
     fn handle_complete(&mut self, action: RunnerAction) {
         let mode = self.runner.mode();
         let workflow = self.run_workflow.take();
+        if let Some(wf) = &workflow {
+            if mode == RunMode::Baseline || wf.has_baseline() {
+                self.good_source = Some(wf.id.clone());
+            }
+        }
         if let Some(rec) = &action.record {
             self.last_trace = rec.trace.clone();
         }
@@ -718,20 +896,20 @@ impl Session {
                     None => steps.len(),
                 };
                 if let Some(wf) = &workflow {
-                    let saved = self.store.load_all().map(|all| all.iter().any(|w| w.id == wf.id)).unwrap_or(false);
-                    if saved {
-                        let mut updated = Workflow {
-                            id: wf.id.clone(),
-                            name: wf.name.clone(),
-                            steps: steps.clone(),
-                            description: wf.description.clone(),
-                            line_ending: wf.line_ending.clone(),
-                            known_good_log: action.captured_full_log.clone(),
-                            baseline_captured: true,
-                            created_at: wf.created_at.clone(),
-                            updated_at: wf.updated_at.clone(),
-                            script_text: if script_matches_steps(&wf.script_text, &steps) { wf.script_text.clone() } else { String::new() },
-                        };
+                    // Start from the workflow as stored now, not the snapshot taken when the run
+                    // started, so a rename or description edit saved during the run survives.
+                    // Only the baseline fields come from the run.
+                    let stored = self.store.load_all().ok().and_then(|all| all.into_iter().find(|w| w.id == wf.id));
+                    if let Some(mut updated) = stored {
+                        let script_text = [&updated.script_text, &wf.script_text]
+                            .into_iter()
+                            .find(|text| script_matches_steps(text, &steps))
+                            .cloned()
+                            .unwrap_or_default();
+                        updated.steps = steps.clone();
+                        updated.known_good_log = action.captured_full_log.clone();
+                        updated.baseline_captured = true;
+                        updated.script_text = script_text;
                         match self.store.upsert(&mut updated) {
                             Ok(_) => complete.saved_workflow = Some(updated),
                             Err(e) => warning = Some(format!("Baseline captured but could not be saved: {e}")),
