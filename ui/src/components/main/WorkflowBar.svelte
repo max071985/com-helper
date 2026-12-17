@@ -2,6 +2,7 @@
   import { app, RECORDED_KEY } from "../../lib/state.svelte";
   import { help } from "../../lib/help-tooltip.svelte";
   import Modal from "../Modal.svelte";
+  import ModeToggle from "./ModeToggle.svelte";
 
   const tone = $derived({ neutral: "", info: "badge-info", ok: "badge-pass", warn: "badge-warn", fail: "badge-fail" }[app.pill.tone]);
   const runReason = $derived(
@@ -43,6 +44,8 @@
 </script>
 
 <div class="bar">
+  <ModeToggle />
+  <span class="sep"></span>
   <label for="wf" class="muted" use:help={"workflow"}>Workflow</label>
   <select id="wf" value={selectValue} onchange={onSelect} disabled={app.busy} class="wf"
     use:help={{ id: "workflow", disabledReason: app.busy ? "A workflow run is in progress" : undefined }}>
@@ -50,13 +53,15 @@
     {#each app.workflowOptions as o (o.key)}<option value={o.key}>{o.label}</option>{/each}
   </select>
 
-  {#if app.dirty && !app.panelOpen}<span class="chip unsaved" title="This workflow has unsaved changes — Save in the editor or press Ctrl+S">● Unsaved</span>{/if}
+  {#if app.dirty && !(app.editMode && app.panelOpen)}<span class="chip unsaved" title="This workflow has unsaved changes — switch to Edit mode to save (Ctrl+S)">● Unsaved</span>{/if}
+  {#if app.editMode}
   <button class:on={app.panelOpen} aria-pressed={app.panelOpen} onclick={toggleEdit} disabled={!canEdit}
     use:help={{ id: "wfEdit", disabledReason: !canEdit ? "Select a workflow or click + New" : undefined }}>✎ Edit</button>
   <button onclick={() => app.newWorkflow()} disabled={app.busy}
     use:help={{ id: "wfNew", disabledReason: app.busy ? "A run is in progress" : undefined }}>+ New</button>
   <button onclick={() => app.importWorkflow()} disabled={!app.inTauri || app.busy}
     use:help={{ id: "wfImport", disabledReason: app.busy ? "A run is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}>Import…</button>
+  {/if}
   <button onclick={openPrompt} disabled={!app.recorded || app.recorded.count === 0 || app.busy}
     use:help={{ id: "wfSaveRecorded", disabledReason: app.busy ? "A run is in progress" : !app.recorded || app.recorded.count === 0 ? "Record a session while sending CLI commands first" : undefined }}>Save Recorded…</button>
 

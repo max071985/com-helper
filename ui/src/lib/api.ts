@@ -322,6 +322,7 @@ export interface UiSettings {
   local_echo?: boolean;
   diff_options?: Partial<DiffOptions>;
   workflow_panel_open?: boolean;
+  ui_mode?: "compare" | "edit";
   last_workflow_id?: string;
   hover_help?: boolean;
 }

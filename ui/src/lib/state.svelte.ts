@@ -119,6 +119,8 @@ class AppState {
   stepsInfo = $state.raw<StepsDescription | null>(null);
   selectedStep = $state<number | null>(null);
   panelOpen = $state(false);
+  /** "compare" = read/run only (editing controls hidden); "edit" = full workflow editor. Persisted. */
+  mode = $state<"compare" | "edit">("compare");
   /** True while editing a brand-new, never-saved workflow started by "+ New". */
   draft = $state(false);
   /** Bumped by newWorkflow(); the panel focuses + selects the Name input. */
@@ -326,6 +328,7 @@ class AppState {
       };
     }
     if (typeof ui.workflow_panel_open === "boolean") this.panelOpen = ui.workflow_panel_open;
+    if (ui.ui_mode === "edit" || ui.ui_mode === "compare") this.mode = ui.ui_mode;
     if (typeof ui.hover_help === "boolean") this.hoverHelp = ui.hover_help;
     this.lastWorkflowId = ui.last_workflow_id;
   }
@@ -353,6 +356,7 @@ class AppState {
       local_echo: this.localEcho,
       diff_options: { ...this.diffOptions, context_lines: sanitizeContextLines(this.diffOptions.context_lines) },
       workflow_panel_open: this.panelOpen,
+      ui_mode: this.mode,
       last_workflow_id: this.selectedKey && this.selectedKey !== RECORDED_KEY ? this.selectedKey : undefined,
       hover_help: this.hoverHelp,
     };
@@ -690,6 +694,33 @@ class AppState {
         title: "Unsaved Changes", kind: "warning", okLabel: "Discard", cancelLabel: "Keep Editing",
       });
     } catch { return false; }
+  }
+
+  /** True when workflow-editing controls are available (Edit mode). */
+  get editMode(): boolean { return this.mode === "edit"; }
+
+  /**
+   * Switch between Compare and Edit. Leaving Edit with unsaved changes asks first (Discard / Keep Editing);
+   * a never-saved draft goes through closePanel's guard. While a run is active the switch is allowed
+   * (UI only) but pending edits are kept rather than reloaded under the run. False when the user stayed.
+   */
+  async setMode(m: "compare" | "edit"): Promise<boolean> {
+    if (m === this.mode) return true;
+    if (m === "edit") {
+      this.mode = "edit";
+      if (this.selectedKey !== null || this.draft) this.panelOpen = true;
+      return true;
+    }
+    if (!this.busy) {
+      if (this.draft) {
+        if (!(await this.closePanel())) return false;
+      } else if (this.dirty) {
+        if (!(await this.discardOk())) return false;
+        this.loadKey(this.selectedKey);
+      }
+    }
+    this.mode = "compare";
+    return true;
   }
 
   /** User-initiated switch of the selected workflow; false when the user kept their edits. */
