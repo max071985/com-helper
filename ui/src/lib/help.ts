@@ -104,6 +104,18 @@ export const HELP = {
     category: "Connection",
     summary: "Handshake method (None, hardware RTS/CTS, or software XON/XOFF) to pause transmission when buffers fill.",
   },
+  dtr: {
+    title: "DTR",
+    category: "Connection",
+    summary: "Level of the DTR (Data Terminal Ready) line when the port is opened. On by default, like a terminal program.",
+    tip: "If a board restarts or sits in its bootloader every time you connect, try turning DTR and RTS off: many ESP32 / Arduino-style boards wire these lines to their reset and boot pins.",
+  },
+  rts: {
+    title: "RTS",
+    category: "Connection",
+    summary: "Level of the RTS (Request To Send) line when the port is opened. On by default. Not used with RTS/CTS flow control, where the driver controls the line.",
+    tip: "See DTR: boards with auto-reset wiring can be held in reset by these lines.",
+  },
   demoBadge: {
     title: "Demo Mode",
     category: "Connection",
@@ -139,6 +151,18 @@ export const HELP = {
     summary:
       "A workflow is a reusable sequence of commands, waits, and automated checks. Record or build it once on a Known-Good board, then replay it on test boards to spot regressions automatically.",
     tip: "Click ✎ Edit to inspect or modify steps, or + New to create one from scratch.",
+  },
+  modeCompare: {
+    title: "Compare Mode",
+    category: "Workflows",
+    summary: "Run workflows, record, and diff the two boards. Workflow-editing controls are hidden to keep the screen simple.",
+    shortcut: "Ctrl+E",
+  },
+  modeEdit: {
+    title: "Edit Mode",
+    category: "Workflows",
+    summary: "Create, rename, and edit workflows and their steps. Switching back to Compare asks before discarding unsaved changes.",
+    shortcut: "Ctrl+E",
   },
   wfEdit: {
     title: "Edit Workflow",
@@ -393,6 +417,14 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
       "3. Click Save Recorded… to name the workflow.\n" +
       "4. Plug in your Test Board (DUT), connect, and click ▶ Run Test (DUT). Differences are highlighted side-by-side.",
     tags: ["getting started", "workflow", "record", "compare", "dut"],
+  },
+  {
+    id: "modes",
+    question: "Where did the workflow editor go? (Compare vs Edit mode)",
+    answer:
+      "The app starts in Compare mode, which shows only what you need to run and diff boards: connection, workflow picker, Run, Record, Save Recorded…, Trace, Report, and the diff bar.\n\n" +
+      "Switch to Edit with the Compare | Edit toggle in the workflow bar (or press Ctrl+E) to create, import, and edit workflows. Going back to Compare asks before discarding unsaved edits. Your choice is remembered.",
+    tags: ["edit", "compare", "mode", "toggle", "workflow editor", "ctrl+e", "save"],
   },
   {
     id: "autobaud",
