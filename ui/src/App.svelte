@@ -60,8 +60,12 @@
       app.helpOpen = !app.helpOpen;
       return;
     }
-    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
       e.preventDefault();
+      if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void app.setMode(app.editMode ? "compare" : "edit");
+    } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (!app.editMode) return;
       // Same as the disabled Save button: a baseline run would overwrite a save made meanwhile.
       if (app.busy) return;
       if (!document.querySelector('[role="dialog"][aria-modal="true"]')) void app.saveCurrent();
@@ -81,7 +85,7 @@
   <div class="top">
     <ConnectionBar />
     <WorkflowBar />
-    {#if app.panelOpen}<WorkflowPanel />{/if}
+    {#if app.editMode && app.panelOpen}<WorkflowPanel />{/if}
     <DiffBar />
   </div>
   <div class="panes">
