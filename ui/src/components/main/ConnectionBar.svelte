@@ -73,6 +73,8 @@
       <select id="sb" bind:value={app.stopbits} disabled={app.connected || app.detecting} use:help={{ id: "stopBits", disabledReason: serialLocked }}>{#each ["1", "1.5", "2"] as v (v)}<option>{v}</option>{/each}</select></div>
     <div class="grp"><label for="flow" class="muted" use:help={"flowControl"}>Flow control</label>
       <select id="flow" bind:value={app.flow} disabled={app.connected || app.detecting} use:help={{ id: "flowControl", disabledReason: serialLocked }}>{#each ["None", "RTS/CTS", "XON/XOFF"] as v (v)}<option>{v}</option>{/each}</select></div>
+    <label class="chk" use:help={{ id: "dtr", disabledReason: serialLocked }}><input type="checkbox" bind:checked={app.dtr} disabled={app.connected || app.detecting} /> DTR</label>
+    <label class="chk" use:help={{ id: "rts", disabledReason: serialLocked }}><input type="checkbox" bind:checked={app.rts} disabled={app.connected || app.detecting || app.flow === "RTS/CTS"} /> RTS</label>
   </div>
 {/if}
 
