@@ -65,9 +65,13 @@ impl<'a, T: Eq + Hash> SequenceMatcher<'a, T> {
     fn find_longest_match(&self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
         let (a, b) = (self.a, self.b);
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
+        // `j2len[j + 1]` is the length of the match ending at a[i - 1], b[j] (CPython keeps this in a
+        // dict; flat arrays give the same values without hashing, which matters on logs with many
+        // repeated lines, where this loop is the quadratic part of the whole diff).
+        let mut j2len = vec![0usize; b.len() + 1];
+        let mut newj2len = vec![0usize; b.len() + 1];
+        let (mut touched, mut new_touched): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
         for (i, item) in a.iter().enumerate().take(ahi).skip(alo) {
-            let mut newj2len: HashMap<usize, usize> = HashMap::new();
             if let Some(js) = self.b2j.get(item) {
                 for &j in js {
                     if j < blo {
@@ -76,8 +80,9 @@ impl<'a, T: Eq + Hash> SequenceMatcher<'a, T> {
                     if j >= bhi {
                         break;
                     }
-                    let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
-                    newj2len.insert(j, k);
+                    let k = j2len[j] + 1;
+                    newj2len[j + 1] = k;
+                    new_touched.push(j + 1);
                     if k > bestsize {
                         besti = i + 1 - k;
                         bestj = j + 1 - k;
@@ -85,7 +90,12 @@ impl<'a, T: Eq + Hash> SequenceMatcher<'a, T> {
                     }
                 }
             }
-            j2len = newj2len;
+            for &t in &touched {
+                j2len[t] = 0;
+            }
+            touched.clear();
+            std::mem::swap(&mut j2len, &mut newj2len);
+            std::mem::swap(&mut touched, &mut new_touched);
         }
         while besti > alo && bestj > blo && !self.is_bjunk(&b[bestj - 1]) && a[besti - 1] == b[bestj - 1] {
             besti -= 1;
