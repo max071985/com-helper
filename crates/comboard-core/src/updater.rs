@@ -446,17 +446,29 @@ pub struct UpdateSettings {
     pub repo_slug: String,
     pub include_prereleases: bool,
     pub check_on_startup: bool,
+    #[serde(default)]
+    pub auto_install: bool,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        Self { repo_slug: DEFAULT_REPO_SLUG.into(), include_prereleases: false, check_on_startup: false }
+        Self { repo_slug: DEFAULT_REPO_SLUG.into(), include_prereleases: false, check_on_startup: false, auto_install: false }
     }
 }
 
 impl UpdateSettings {
     pub fn to_value(&self) -> Value {
-        json!({"repo_slug": self.repo_slug, "include_prereleases": self.include_prereleases, "check_on_startup": self.check_on_startup})
+        let mut v = json!({
+            "repo_slug": self.repo_slug,
+            "include_prereleases": self.include_prereleases,
+            "check_on_startup": self.check_on_startup,
+        });
+        if self.auto_install {
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("auto_install".into(), json!(true));
+            }
+        }
+        v
     }
 
     pub fn from_value(data: &Value) -> Self {
@@ -465,6 +477,7 @@ impl UpdateSettings {
             repo_slug: validate_repo_slug(&raw).unwrap_or_else(|_| DEFAULT_REPO_SLUG.into()),
             include_prereleases: get_bool(data, "include_prereleases", false),
             check_on_startup: get_bool(data, "check_on_startup", false),
+            auto_install: get_bool(data, "auto_install", false),
         }
     }
 }

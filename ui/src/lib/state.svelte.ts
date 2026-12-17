@@ -74,6 +74,7 @@ class AppState {
 
   // ---- connection
   connected = $state(false);
+  connecting = $state(false);
   detecting = $state(false);
   ports = $state.raw<PortInfo[]>([]);
   portSel = $state("");
@@ -155,6 +156,9 @@ class AppState {
   // ---- updates & dialogs
   updateSettings = $state.raw<UpdateSettings | null>(null);
   updateResult = $state.raw<UpdateCheckResult | null>(null);
+  checkingUpdates = $state(false);
+  autoUpdating = $state(false);
+  packaged = $state(true);
   updatesOpen = $state(false);
   helpOpen = $state(false);
   hoverHelp = $state(true);
@@ -182,6 +186,32 @@ class AppState {
   get isNewDraft(): boolean { return this.draft; }
   get hasSteps(): boolean { return this.editSteps.length > 0; }
   get canRun(): boolean { return this.connected && !this.run && !this.starting && this.capture === null && this.hasSteps; }
+  get customSerialCount(): number {
+    return (this.bytesize !== "8" ? 1 : 0)
+      + (this.parity !== "None" ? 1 : 0)
+      + (this.stopbits !== "1" ? 1 : 0)
+      + (this.flow !== "None" ? 1 : 0)
+      + (!this.dtr ? 1 : 0)
+      + (!this.rts ? 1 : 0)
+      + (this.lineEnding !== "\r\n" ? 1 : 0)
+      + (this.localEcho ? 1 : 0);
+  }
+  get extraDiffFilterCount(): number {
+    return (this.diffOptions.ignore_whitespace ? 1 : 0)
+      + (this.diffOptions.ignore_case ? 1 : 0)
+      + (this.diffOptions.ignore_blank_lines ? 1 : 0)
+      + (!this.diffOptions.strip_ansi ? 1 : 0)
+      + (this.diffOptions.diffs_only && sanitizeContextLines(this.diffOptions.context_lines) !== DEFAULT_DIFF_OPTIONS.context_lines ? 1 : 0);
+  }
+  get hasNonDefaultDiffFilters(): boolean {
+    return this.diffOptions.ignore_timestamps !== DEFAULT_DIFF_OPTIONS.ignore_timestamps
+      || this.diffOptions.ignore_whitespace !== DEFAULT_DIFF_OPTIONS.ignore_whitespace
+      || this.diffOptions.ignore_case !== DEFAULT_DIFF_OPTIONS.ignore_case
+      || this.diffOptions.ignore_blank_lines !== DEFAULT_DIFF_OPTIONS.ignore_blank_lines
+      || this.diffOptions.strip_ansi !== DEFAULT_DIFF_OPTIONS.strip_ansi
+      || this.diffOptions.diffs_only !== DEFAULT_DIFF_OPTIONS.diffs_only
+      || sanitizeContextLines(this.diffOptions.context_lines) !== DEFAULT_DIFF_OPTIONS.context_lines;
+  }
   cliEnabled(slot: Slot): boolean {
     const other: Slot = slot === "good" ? "test" : "good";
     return this.connected && !this.run && this.capture !== other;
@@ -253,8 +283,47 @@ class AppState {
     this.initialSelection();
     this.loaded = true;
     await this.refreshDiff();
-    if (this.updateSettings?.check_on_startup) {
-      api.checkUpdates().then((r) => (this.updateResult = r)).catch(() => {});
+    api.isPackaged().then((p) => (this.packaged = p)).catch(() => {});
+    void this.checkUpdatesOnStartup();
+  }
+
+  async checkUpdatesOnStartup(): Promise<void> {
+    if (!inTauri || this.checkingUpdates) return;
+    this.checkingUpdates = true;
+    let r: UpdateCheckResult | null = null;
+    try {
+      r = await api.checkUpdates();
+      this.updateResult = r;
+    } catch {
+      return;
+    } finally {
+      this.checkingUpdates = false;
+    }
+    if (r?.update_available && this.updateSettings?.auto_install) {
+      this.autoUpdating = true;
+      try {
+        await api.autoInstallLatest();
+      } catch (e) {
+        this.setStatus(`Auto-update skipped: ${errText(e)}`, "warn");
+      } finally {
+        this.autoUpdating = false;
+      }
+    }
+  }
+
+  async setAutoInstall(enabled: boolean): Promise<void> {
+    const base: UpdateSettings = this.updateSettings ?? {
+      repo_slug: "max071985/com-helper",
+      include_prereleases: false,
+      check_on_startup: false,
+      auto_install: false,
+    };
+    const next: UpdateSettings = { ...base, auto_install: enabled };
+    try {
+      await api.saveUpdateSettings(next);
+      this.updateSettings = next;
+    } catch (e) {
+      this.fail("Saving update settings", e);
     }
   }
 
@@ -396,6 +465,11 @@ class AppState {
     document.documentElement.dataset.theme = t;
   }
 
+  setTheme(t: "light" | "dark" | "system"): void {
+    this.themeSetting = t;
+    this.applyTheme();
+  }
+
   toggleTheme(): void {
     this.themeSetting = this.theme === "dark" ? "light" : "dark";
     this.applyTheme();
@@ -435,19 +509,30 @@ class AppState {
   }
 
   async connect(): Promise<boolean> {
-    if (this.detecting) return false;
+    if (this.detecting || this.connecting) return false;
     if (this.isAutoBaud) return this.autoDetectAndConnect();
     const cfg = this.buildConfig();
     if (typeof cfg === "string") { this.setStatus(`Connection failed: ${cfg}`, "error"); return false; }
+    this.connecting = true;
     try {
       await api.connect(cfg);
       this.lastNumericBaud = cfg.baudrate;
       this.connected = true;
       return true;
     } catch (e) {
-      this.setStatus(`Connection failed: ${errText(e)}`, "error");
+      const msg = errText(e);
+      if (!msg.toLowerCase().includes("cancelled")) {
+        this.setStatus(`Connection failed: ${msg}`, "error");
+      }
       return false;
+    } finally {
+      this.connecting = false;
     }
+  }
+
+  async cancelConnect(): Promise<void> {
+    if (!this.connecting) return;
+    try { await api.cancelConnect(); } catch (e) { this.fail("Cancelling connection", e); }
   }
 
   async autoDetectAndConnect(): Promise<boolean> {
@@ -489,6 +574,10 @@ class AppState {
   }
 
   async toggleConnection(): Promise<void> {
+    if (this.connecting) {
+      await this.cancelConnect();
+      return;
+    }
     if (this.detecting) {
       await this.cancelAutoBaud();
       return;
@@ -512,7 +601,7 @@ class AppState {
 
   // ================================================================ capture / terminal
   async toggleCapture(slot: Slot): Promise<void> {
-    if (this.run || this.detecting) return;
+    if (this.run || this.detecting || this.connecting) return;
     try {
       if (this.capture === slot) { await api.toggleCapture(slot); return; }
       if (this.capture !== null) await api.toggleCapture(this.capture);
@@ -645,6 +734,11 @@ class AppState {
         }
       }
     } catch (e) { this.fail("Diff", e); }
+  }
+
+  resetDiffFilters(): void {
+    this.diffOptions = { ...DEFAULT_DIFF_OPTIONS };
+    void this.refreshDiff();
   }
 
   jumpHunk(delta: number): void {

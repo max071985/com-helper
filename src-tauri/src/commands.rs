@@ -11,12 +11,13 @@ use comboard_core::conditions;
 use comboard_core::demo::demo_port_info;
 use comboard_core::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
 use comboard_core::dto::{DiffView, DryRunState, ScriptErrorInfo, StepsDescription, TestResultView};
-use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports};
+use comboard_core::serial::{PortInfo, SerialConfig, list_serial_ports, take_last_slow_open_note, validate_port_name};
 use comboard_core::session::{SessionSnapshot, Slot, StatusTone};
 use comboard_core::updater::{
-    APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings, UreqTransport,
-    can_write_directory, check_for_updates, check_installable_asset_name, compare_versions, download_release_asset, extract_exe_from_zip,
-    launch_windows_self_update, safe_staging_subdir, validate_https_url, validate_release_download_url, validate_repo_slug,
+    APP_EXE_NAME, APP_VERSION, DEFAULT_REPO_SLUG, HostSet, MAX_DOWNLOAD_BYTES, ReleaseAsset, UpdateCheckResult, UpdateSettings,
+    UreqTransport, can_write_directory, check_for_updates, check_installable_asset_name, compare_versions, download_release_asset,
+    extract_exe_from_zip, launch_windows_self_update, safe_staging_subdir, validate_https_url, validate_release_download_url,
+    validate_repo_slug,
 };
 use comboard_core::workflow::store::WorkflowStore;
 use comboard_core::workflow::{
@@ -41,6 +42,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         write_clipboard,
         list_ports,
         connect,
+        cancel_connect,
         auto_detect_baud,
         cancel_auto_baud,
         disconnect,
@@ -82,6 +84,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         check_updates,
         download_release,
         install_release,
+        auto_install_latest,
         cancel_download,
         is_packaged,
         open_url,
@@ -113,29 +116,81 @@ async fn get_snapshot(app: AppHandle) -> Res<SessionSnapshot> {
 }
 
 #[tauri::command]
-fn list_ports(state: State<'_, AppState>) -> Vec<PortInfo> {
-    let mut ports = list_serial_ports();
-    if state.demo {
-        ports.insert(0, demo_port_info());
-    }
-    ports
+async fn list_ports(app: AppHandle) -> Res<Vec<PortInfo>> {
+    blocking(move || {
+        let mut ports = list_serial_ports();
+        if app.state::<AppState>().demo {
+            ports.insert(0, demo_port_info());
+        }
+        Ok(ports)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn connect(app: AppHandle, config: SerialConfig) -> Res<()> {
-    on_state(app, move |app, state| {
+    blocking(move || {
+        let state = app.state::<AppState>();
         if state.auto_baud_busy.load(Ordering::SeqCst) {
             return Err("Baud rate detection is in progress.".into());
         }
-        state.with_session(app, |s, now| s.connect(&config, now))
+        let _guard = BusyGuard::acquire(&state.connect_busy, "Connection is already in progress.")?;
+        state.connect_cancel.reset();
+
+        validate_port_name(&config.port)?;
+        if config.baudrate == 0 {
+            return Err("Baud rate must be greater than 0.".into());
+        }
+
+        let opener = state.with_session(&app, |s, now| {
+            s.prepare_connect(&config, now);
+            state.port_opener()
+        });
+
+        let open_res = state.connect_cancel.run_cancellable(|| opener.open(&config));
+
+        if state.connect_cancel.is_cancelled() || state.shutdown.load(Ordering::SeqCst) {
+            drop(open_res);
+            state.with_session(&app, |s, _| {
+                s.set_status_message("Connection cancelled", StatusTone::Idle);
+            });
+            return Err("Connection cancelled.".into());
+        }
+
+        let halves = match open_res {
+            Ok(h) => h,
+            Err(e) => {
+                state.with_session(&app, |s, _| {
+                    s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error);
+                });
+                return Err(e);
+            }
+        };
+
+        let slow_note = take_last_slow_open_note();
+        state.with_session(&app, |s, _| {
+            if let Err(e) = s.finish_connect(&config, halves, slow_note.as_deref()) {
+                s.set_status_message(format!("Connection failed: {e}"), StatusTone::Error);
+                return Err(e);
+            }
+            Ok(())
+        })
     })
     .await
+}
+
+#[tauri::command]
+fn cancel_connect(state: State<'_, AppState>) {
+    state.connect_cancel.cancel();
 }
 
 #[tauri::command]
 async fn auto_detect_baud(app: AppHandle, config: SerialConfig) -> Res<AutoBaudOutcome> {
     blocking(move || {
         let state = app.state::<AppState>();
+        if state.connect_busy.load(Ordering::SeqCst) {
+            return Err("Connection is in progress.".into());
+        }
         let _guard = BusyGuard::acquire(&state.auto_baud_busy, "Baud rate detection is already in progress.")?;
         state.auto_baud_cancel.store(false, Ordering::SeqCst);
 
@@ -729,6 +784,54 @@ async fn download_release(app: AppHandle, tag_name: String, asset_name: String) 
     .await
 }
 
+fn select_install_asset(assets: &[ReleaseAsset]) -> Option<&ReleaseAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(APP_EXE_NAME))
+        .or_else(|| assets.iter().find(|a| a.name.eq_ignore_ascii_case("COMBoardDiff.zip")))
+}
+
+fn can_auto_install(settings: &UpdateSettings, check: &UpdateCheckResult, current_version: &str) -> Option<(String, ReleaseAsset)> {
+    if !settings.auto_install || !check.update_available {
+        return None;
+    }
+    let rel = check.latest_release.as_ref()?;
+    let ver = if rel.version.is_empty() { rel.tag_name.as_str() } else { rel.version.as_str() };
+    if compare_versions(ver, current_version) != Some(1) {
+        return None;
+    }
+    let asset = select_install_asset(&rel.assets)?;
+    if !asset.digest.trim().to_ascii_lowercase().starts_with("sha256:") {
+        return None;
+    }
+    check_installable_asset_name(&asset.name).ok()?;
+    validate_release_download_url(&asset.download_url, &check.repo_slug).ok()?;
+    Some((rel.tag_name.clone(), asset.clone()))
+}
+
+fn stage_and_launch_update(handle: &AppHandle, state: &AppState, asset: &ReleaseAsset) -> Res<()> {
+    let target = std::env::current_exe().map_err(|e| format!("Could not locate the running app: {e}"))?;
+    let target_dir = target.parent().ok_or("Could not locate the running app's folder.")?.to_path_buf();
+    if !can_write_directory(&target_dir) {
+        return Err(format!("Cannot write to '{}'. Choose a folder with 'Download…' instead.", target_dir.display()));
+    }
+    let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem);
+    let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), Some(&target_dir)).map_err(|e| e.to_string())?;
+    let staged = (|| {
+        let downloaded = download_with_progress(handle, &state.cancel, asset, &staging)?;
+        let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string()) } else { Ok(downloaded) }
+    })();
+    let launched = staged.and_then(|source| {
+        state.with_session(handle, |s, now| s.disconnect(now));
+        launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())
+    });
+    if launched.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    launched.map(|_| ())
+}
+
 /// Download a release asset of the last check and replace the running app with it, then exit.
 ///
 /// Only the app's own `COMBoardDiff.exe` (directly or inside a .zip) is installed, after a native
@@ -758,25 +861,54 @@ async fn install_release(app: AppHandle, tag_name: String, asset_name: String) -
         if !confirm_native(&handle, "Install & Restart", message, "Install & Restart") {
             return Err("Install cancelled.".into());
         }
-        let label = asset.name.rsplit_once('.').map_or(asset.name.as_str(), |(stem, _)| stem);
-        let staging = safe_staging_subdir(&format!("{label}_{}", new_id()), Some(&target_dir)).map_err(|e| e.to_string())?;
-        let staged = (|| {
-            let downloaded = download_with_progress(&handle, &state.cancel, &asset, &staging)?;
-            let is_zip = downloaded.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-            if is_zip { extract_exe_from_zip(&downloaded, &staging, MAX_DOWNLOAD_BYTES).map_err(|e| e.to_string()) } else { Ok(downloaded) }
-        })();
-        let launched = staged.and_then(|source| {
-            state.with_session(&handle, |s, now| s.disconnect(now));
-            launch_windows_self_update(&source, &target, Some(&staging)).map_err(|e| e.to_string())
-        });
-        if launched.is_err() {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        launched.map(|_| ())
+        stage_and_launch_update(&handle, &state, &asset)
     })
     .await?;
     app.exit(0);
     Ok(())
+}
+
+/// Automatically download and install the latest verified update when `auto_install` is enabled.
+/// Returns `false` if disabled, not packaged, up-to-date, or another update operation is busy.
+#[tauri::command]
+async fn auto_install_latest(app: AppHandle) -> Res<bool> {
+    if cfg!(debug_assertions) {
+        return Ok(false);
+    }
+    let handle = app.clone();
+    let installed = blocking(move || {
+        let state = handle.state::<AppState>();
+        let settings = state.settings.load();
+        if !settings.auto_install {
+            return Ok(false);
+        }
+        let Ok(_guard) = BusyGuard::acquire(&state.update_busy, "An update download or installation is already in progress.") else {
+            return Ok(false);
+        };
+        let candidate = {
+            let guard = state.last_check.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.as_ref().and_then(|c| can_auto_install(&settings, c, APP_VERSION))
+        };
+        let Some((tag_name, asset)) = candidate else {
+            return Ok(false);
+        };
+        let (verified_asset, _, _) = cached_asset(&state, &tag_name, &asset.name)?;
+        state.with_session(&handle, |s, _| {
+            s.set_status_message(format!("Auto-updating to {tag_name}…"), StatusTone::Busy);
+        });
+        if let Err(e) = stage_and_launch_update(&handle, &state, &verified_asset) {
+            state.with_session(&handle, |s, _| {
+                s.set_status_message(format!("Auto-update skipped: {e}"), StatusTone::Warn);
+            });
+            return Err(e);
+        }
+        Ok(true)
+    })
+    .await?;
+    if installed {
+        app.exit(0);
+    }
+    Ok(installed)
 }
 
 /// The text of the one Install & Restart confirmation: repository, release and asset, with a warning
@@ -895,5 +1027,53 @@ mod tests {
         let down = m.find("DOWNGRADE").expect("downgrade warning");
         let ask = m.find("Download v0.1.0").expect("question");
         assert!(fork < down && down < ask, "{m}");
+    }
+
+    #[test]
+    fn auto_install_requires_opt_in_newer_version_and_signed_app_asset() {
+        use comboard_core::updater::ReleaseInfo;
+
+        let signed_exe = ReleaseAsset {
+            name: "COMBoardDiff.exe".into(),
+            download_url: format!("https://github.com/{DEFAULT_REPO_SLUG}/releases/download/v0.4.0/COMBoardDiff.exe"),
+            size: 1024,
+            content_type: String::new(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+        };
+        let unsigned_exe = ReleaseAsset { digest: String::new(), ..signed_exe.clone() };
+        let other_exe = ReleaseAsset { name: "installer.exe".into(), ..signed_exe.clone() };
+
+        assert_eq!(select_install_asset(&[other_exe.clone(), signed_exe.clone()]).map(|a| a.name.as_str()), Some("COMBoardDiff.exe"));
+        assert!(select_install_asset(&[other_exe.clone()]).is_none());
+
+        let make_check = |ver: &str, update_available: bool, assets: Vec<ReleaseAsset>| UpdateCheckResult {
+            current_version: "0.3.1".into(),
+            latest_release: Some(ReleaseInfo {
+                tag_name: format!("v{ver}"),
+                version: ver.into(),
+                name: format!("v{ver}"),
+                body: String::new(),
+                html_url: String::new(),
+                published_at: String::new(),
+                prerelease: false,
+                draft: false,
+                assets,
+            }),
+            available_releases: Vec::new(),
+            update_available,
+            repo_slug: DEFAULT_REPO_SLUG.into(),
+            status_message: String::new(),
+        };
+
+        let disabled = UpdateSettings::default();
+        let enabled = UpdateSettings { auto_install: true, ..UpdateSettings::default() };
+        let good_check = make_check("0.4.0", true, vec![signed_exe.clone()]);
+
+        assert!(can_auto_install(&disabled, &good_check, "0.3.1").is_none());
+        assert!(can_auto_install(&enabled, &good_check, "0.3.1").is_some());
+        assert!(can_auto_install(&enabled, &make_check("0.3.1", false, vec![signed_exe.clone()]), "0.3.1").is_none());
+        assert!(can_auto_install(&enabled, &make_check("0.2.0", true, vec![signed_exe]), "0.3.1").is_none());
+        assert!(can_auto_install(&enabled, &make_check("0.4.0", true, vec![unsigned_exe]), "0.3.1").is_none());
+        assert!(can_auto_install(&enabled, &make_check("0.4.0", true, vec![other_exe]), "0.3.1").is_none());
     }
 }

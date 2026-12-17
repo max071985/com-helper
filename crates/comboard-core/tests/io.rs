@@ -178,9 +178,13 @@ fn settings_keep_the_python_layout_and_the_ui_section() {
     let store = SettingsStore { path: dir.join("settings.json") };
     assert_eq!(store.load(), UpdateSettings::default());
     store.save_ui(json!({"theme": "dark"})).unwrap();
-    let s = UpdateSettings { repo_slug: "a/b".into(), include_prereleases: true, check_on_startup: true };
+    let s = UpdateSettings { repo_slug: "a/b".into(), include_prereleases: true, check_on_startup: true, auto_install: false };
     store.save(&s).unwrap();
     assert_eq!(store.load(), s);
+    let s_auto = UpdateSettings { auto_install: true, ..s.clone() };
+    store.save(&s_auto).unwrap();
+    assert_eq!(store.load(), s_auto);
+    store.save(&s).unwrap();
     assert_eq!(store.load_ui(), json!({"theme": "dark"}));
     let text = std::fs::read_to_string(&store.path).unwrap();
     assert!(text.starts_with("{\n  \"schema_version\": 1,\n  \"updates\": {\n    \"repo_slug\": \"a/b\""), "{text}");

@@ -416,10 +416,7 @@ fn read_window(
 /// candidate then simply gets no reply, and detection moves on to the next rate.
 fn write_probe(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), String> {
     match writer.write_all(bytes) {
-        Ok(()) => {
-            let _ = writer.flush();
-            Ok(())
-        }
+        Ok(()) => Ok(()),
         Err(e)
             if matches!(
                 e.kind(),
@@ -460,7 +457,7 @@ pub fn detect_baudrate(
         on_progress(AutoBaudProgress { baudrate: baud, index: idx + 1, total: candidates.len() });
 
         let cfg = SerialConfig { baudrate: baud, ..base_config.clone() };
-        let halves = match opener.open(&cfg) {
+        let halves = match opener.open_for_probe(&cfg) {
             Ok(h) => h,
             Err(e) => {
                 if idx == 0 {
@@ -470,7 +467,7 @@ pub fn detect_baudrate(
                 if cancel.load(Ordering::SeqCst) {
                     return Ok(AutoBaudOutcome::Cancelled { tried });
                 }
-                match opener.open(&cfg) {
+                match opener.open_for_probe(&cfg) {
                     Ok(h) => h,
                     Err(e2) => {
                         if is_fatal_open_error(&e2) {
@@ -972,5 +969,45 @@ mod tests {
         });
         assert!(matches!(out, Ok(AutoBaudOutcome::NotFound { .. })), "{out:?}");
         assert_eq!(probed.len(), AUTO_BAUD_CANDIDATES.len());
+    }
+
+    #[test]
+    fn detect_baudrate_uses_open_for_probe_and_does_not_flush_writer() {
+        struct ProbeReader;
+        impl Read for ProbeReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(1));
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+        struct NoFlushWriter(Arc<AtomicBool>);
+        impl Write for NoFlushWriter {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        struct ProbeOnlyPorts {
+            used_probe: Arc<AtomicBool>,
+            flushed: Arc<AtomicBool>,
+        }
+        impl PortOpener for ProbeOnlyPorts {
+            fn open(&self, _config: &SerialConfig) -> Result<PortHalves, String> {
+                panic!("detect_baudrate must call open_for_probe, not open");
+            }
+            fn open_for_probe(&self, _config: &SerialConfig) -> Result<PortHalves, String> {
+                self.used_probe.store(true, Ordering::SeqCst);
+                Ok(PortHalves { reader: Box::new(ProbeReader), writer: Box::new(NoFlushWriter(self.flushed.clone())) })
+            }
+        }
+        let opener = ProbeOnlyPorts { used_probe: Arc::default(), flushed: Arc::default() };
+        let cfg = SerialConfig { port: "SIM".into(), ..SerialConfig::default() };
+        let out = detect_baudrate(&opener, &cfg, "\r\n", &[115_200], fast_timing(), &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(out, AutoBaudOutcome::NotFound { tried: vec![115_200] });
+        assert!(opener.used_probe.load(Ordering::SeqCst));
+        assert!(!opener.flushed.load(Ordering::SeqCst));
     }
 }

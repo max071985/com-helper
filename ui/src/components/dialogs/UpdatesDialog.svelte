@@ -16,12 +16,13 @@
     initial: UpdateCheckResult | null;
     /** Reports every successful check so the main window can badge its "Updates" button. */
     onChecked: (result: UpdateCheckResult) => void;
+    onSettingsSaved?: (settings: UpdateSettings) => void;
     onClose: () => void;
   }
-  let { open, initial, onChecked, onClose }: Props = $props();
+  let { open, initial, onChecked, onSettingsSaved, onClose }: Props = $props();
 
   let result = $state<UpdateCheckResult | null>(null);
-  let settings = $state<UpdateSettings>({ repo_slug: "", include_prereleases: false, check_on_startup: false });
+  let settings = $state<UpdateSettings>({ repo_slug: "", include_prereleases: false, check_on_startup: false, auto_install: false });
   let checking = $state(false);
   let error = $state("");
   let info = $state("");
@@ -63,7 +64,10 @@
   let saving: Promise<unknown> = Promise.resolve();
   function saveSettingsNow(s: UpdateSettings): Promise<void> {
     const p = saving.then(() => api.saveUpdateSettings(s)).then(
-      () => { persistedSlug = s.repo_slug; },
+      () => {
+        persistedSlug = s.repo_slug;
+        onSettingsSaved?.(s);
+      },
       (e) => {
         // A declined repository change puts the field back before the next queued save (e.g. the
         // Check Now that blurred the field) reads it, so that save does not ask again.
@@ -323,7 +327,7 @@
         Not the official repository</span>
     {/if}
     <label><input type="checkbox" bind:checked={settings.include_prereleases} onchange={saveSettings} /> Include pre-releases</label>
-    <label><input type="checkbox" bind:checked={settings.check_on_startup} onchange={saveSettings} /> Check on startup</label>
+    <label><input type="checkbox" bind:checked={settings.auto_install} onchange={saveSettings} /> Auto-install updates on startup</label>
   </div>
 
   <div class="prog">

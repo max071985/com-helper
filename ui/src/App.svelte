@@ -78,14 +78,25 @@
 
 <svelte:window onkeydown={onKey} onbeforeunload={() => { void app.flushSave(); }} onpagehide={() => { void app.flushSave(); }} />
 
-<div class="app">
+<div class="app" class:edit-mode={app.editMode}>
   {#if !app.inTauri}
     <div class="banner" role="alert">Running in a plain browser: no backend is attached, so the UI is shown with empty data. Launch it through Tauri for the real app.</div>
   {/if}
   <div class="top">
     <ConnectionBar />
-    <WorkflowBar />
-    {#if app.editMode && app.panelOpen}<WorkflowPanel />{/if}
+    {#if app.editMode}
+      <WorkflowBar />
+      {#if app.panelOpen}<WorkflowPanel />{/if}
+    {:else if app.run}
+      <div class="run-banner" role="status">
+        <span class="chip badge-info">{app.pill.text}</span>
+        <span class="muted">A workflow run is active.</span>
+        <div class="run-acts">
+          <button class="rec" onclick={() => app.stopRun()}>■ Stop</button>
+          <button onclick={() => void app.setMode("edit")}>Open Edit</button>
+        </div>
+      </div>
+    {/if}
     <DiffBar />
   </div>
   <div class="panes">
@@ -96,7 +107,7 @@
 </div>
 
 <UpdatesDialog open={app.updatesOpen} initial={app.updateResult}
-  onChecked={(r) => (app.updateResult = r)} onClose={() => (app.updatesOpen = false)} />
+  onChecked={(r) => (app.updateResult = r)} onSettingsSaved={(s) => (app.updateSettings = s)} onClose={() => (app.updatesOpen = false)} />
 <TraceDialog open={app.traceOpen} title={`Run Trace — ${app.lastTraceName || "workflow"}`}
   lines={app.lastTrace} onClose={() => (app.traceOpen = false)} />
 {#if app.editorWorkflow}
@@ -107,8 +118,11 @@
 <HelpOverlay />
 
 <style>
-  .app { height: 100%; display: flex; flex-direction: column; }
+  .app { height: 100%; display: flex; flex-direction: column; border-top: 2px solid transparent; }
+  .app.edit-mode { border-top-color: var(--accent); }
   .top { display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 0; flex: none; }
   .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; }
   .banner { padding: 6px 12px; background: var(--warn-soft); color: var(--warn); font-size: var(--fs-sm); border-bottom: 1px solid var(--border); }
+  .run-banner { display: flex; align-items: center; gap: var(--gap); padding: 6px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); font-size: var(--fs-sm); }
+  .run-acts { margin-left: auto; display: flex; gap: 6px; }
 </style>

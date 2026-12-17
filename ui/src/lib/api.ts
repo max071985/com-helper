@@ -314,6 +314,7 @@ export interface UpdateSettings {
   repo_slug: string;
   include_prereleases: boolean;
   check_on_startup: boolean;
+  auto_install: boolean;
 }
 
 /** Free-form UI preferences persisted in settings.json ("ui" section). */
@@ -350,9 +351,10 @@ export const api = {
   /** Full state, for startup and resync. */
   getSnapshot: () => invoke<SessionSnapshot>("get_snapshot"),
   listPorts: () => invoke<PortInfo[]>("list_ports"),
-  connect: (config: SerialConfig) => sessionInvoke<void>("connect", { config }),
-  // Not queued: detection runs for seconds off the session lock, and a cancel must never wait
-  // behind it.
+  // Not queued: connect and auto-detect run off the session lock so a slow driver never
+  // stalls cancel or other commands; backend BusyGuard prevents concurrent runs.
+  connect: (config: SerialConfig) => invoke<void>("connect", { config }),
+  cancelConnect: () => invoke<void>("cancel_connect"),
   autoDetectBaud: (config: SerialConfig) => invoke<AutoBaudOutcome>("auto_detect_baud", { config }),
   cancelAutoBaud: () => invoke<void>("cancel_auto_baud"),
   disconnect: () => sessionInvoke<void>("disconnect"),
@@ -436,6 +438,8 @@ export const api = {
   downloadRelease: (tagName: string, assetName: string) => invoke<string | null>("download_release", { tagName, assetName }),
   /** Download, verify, extract if zipped, start the self-replace script and exit the app. */
   installRelease: (tagName: string, assetName: string) => invoke<void>("install_release", { tagName, assetName }),
+  /** Auto-install the latest verified release when `auto_install` is enabled. */
+  autoInstallLatest: () => invoke<boolean>("auto_install_latest"),
   /** True in a packaged release build (the only one that can replace itself). */
   isPackaged: () => invoke<boolean>("is_packaged"),
   cancelDownload: () => invoke<void>("cancel_download"),

@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use comboard_core::demo::DemoPorts;
-use comboard_core::serial::SystemPorts;
+use comboard_core::serial::{OpenCancelToken, SystemPorts};
 use comboard_core::session::{Session, SessionEvent};
 use comboard_core::updater::{SettingsStore, UpdateCheckResult};
 use comboard_core::workflow::DryRunSession;
@@ -25,6 +25,10 @@ pub struct AppState {
     pub auto_baud_busy: AtomicBool,
     /// Set by `cancel_auto_baud`, polled by the detector.
     pub auto_baud_cancel: AtomicBool,
+    /// True while opening a serial port in `connect`.
+    pub connect_busy: AtomicBool,
+    /// Set by `cancel_connect`, interrupts a blocked Windows port open.
+    pub connect_cancel: OpenCancelToken,
     /// Set during app exit so background threads stop cleanly.
     pub shutdown: AtomicBool,
     /// The last result of `check_updates`: the only source of assets `download_release` and
@@ -54,6 +58,8 @@ impl AppState {
             update_busy: AtomicBool::new(false),
             auto_baud_busy: AtomicBool::new(false),
             auto_baud_cancel: AtomicBool::new(false),
+            connect_busy: AtomicBool::new(false),
+            connect_cancel: OpenCancelToken::new(),
             shutdown: AtomicBool::new(false),
             last_check: Mutex::new(None),
             update_settings_lock: Mutex::new(()),
@@ -107,6 +113,7 @@ impl AppState {
         self.shutdown.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
         self.auto_baud_cancel.store(true, Ordering::SeqCst);
+        self.connect_cancel.cancel();
         self.session().disconnect(self.now());
     }
 }

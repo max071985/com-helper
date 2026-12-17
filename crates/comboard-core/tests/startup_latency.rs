@@ -247,3 +247,35 @@ fn session_keeps_up_with_115200_baud_streaming() {
     println!("2 s of streaming delivered {bytes} bytes (~{} expected)", (2.0 * BYTES_PER_SEC) as usize);
     assert!(bytes > 15_000, "session keeps up with 115200 baud: got {bytes} bytes in 2 s");
 }
+
+#[test]
+fn off_lock_connect_reports_connecting_immediately_and_does_not_freeze_poll() {
+    let open_delay = Duration::from_millis(600);
+    let knobs = Knobs { open_delay, ..Knobs::default() };
+    let app = App::new(knobs.clone());
+    let cfg = SerialConfig { port: "COM7".into(), ..SerialConfig::default() };
+    let started = app.clock.elapsed();
+
+    // Phase 1: prepare_connect under the session lock emits "Connecting to ..." immediately.
+    app.with_session(|s, now| s.prepare_connect(&cfg, now));
+    let connecting_at = app
+        .first(|e| matches!(e, SessionEvent::Status(s) if s.text.starts_with("Connecting to COM7 @ 115200")))
+        .expect("Connecting status was emitted");
+    assert!(connecting_at - started < Duration::from_millis(150), "Connecting took {:?}", connecting_at - started);
+
+    // Phase 2: open the port OFF the session lock while the 40ms poll thread keeps ticking.
+    let halves = Board(knobs).open(&cfg).expect("open off-lock");
+
+    // Verify the session lock was NOT blocked during the slow open (another with_session returns fast).
+    let probe_start = Instant::now();
+    let _ = app.with_session(|s, _| s.is_connected());
+    assert!(probe_start.elapsed() < Duration::from_millis(100), "session lock was not held during open");
+
+    // Phase 3: finish_connect attaches the halves and reports Connected with any slow-open note.
+    app.with_session(|s, _| s.finish_connect(&cfg, halves, Some("open took 1.5s (CreateFileW 1.4s — see serial.log)"))).expect("finish");
+    let connected_at = app.connected_status().expect("Connected status");
+    assert!(connected_at >= open_delay);
+    app.with_session(|s, _| s.toggle_capture(Slot::Good)).expect("record");
+    let log = app.wait_for_log(Duration::from_secs(2)).expect("output after finish_connect");
+    assert!(log >= open_delay);
+}

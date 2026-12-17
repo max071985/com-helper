@@ -62,7 +62,7 @@ export const HELP = {
     category: "Connection",
     summary:
       "Open the selected COM port at the chosen baud rate. When Baud is set to Auto, clicking Auto-Connect probes standard speeds and connects if a readable rate is found.",
-    tip: "While Auto-Connect is probing, click Cancel to stop early.",
+    tip: "While connecting or probing, click Cancel to abort even if a serial driver is slow to respond.",
   },
   lineEnding: {
     title: "Line Ending",
@@ -79,10 +79,10 @@ export const HELP = {
     tip: "Turn this off if you see every command printed twice.",
   },
   advanced: {
-    title: "Advanced Serial Settings",
+    title: "Serial & Terminal Settings",
     category: "Connection",
-    summary: "Show or hide framing and flow-control options: Data bits, Parity, Stop bits, and Flow control.",
-    tip: "Most boards use 8N1 (8 data bits, None parity, 1 stop bit) and None flow control.",
+    summary: "Open the Serial popover for Line ending, Local echo, framing (Data bits, Parity, Stop bits), Flow control, and DTR/RTS modem lines.",
+    tip: "Most boards use 8N1, None flow control, and CRLF. A badge shows how many non-default settings are active.",
   },
   dataBits: {
     title: "Data Bits",
@@ -134,14 +134,25 @@ export const HELP = {
     shortcut: "F1",
   },
   updates: {
-    title: "Updates",
+    title: "Updates & Previous Versions",
     category: "Connection",
-    summary: "Check GitHub Releases for newer versions, read release notes, download, or install & restart.",
+    summary: "Check GitHub Releases for newer or previous versions, read release notes, download, or install & restart. When an update is detected on startup, a blue Update button appears next to Help.",
+  },
+  settings: {
+    title: "Settings",
+    category: "Connection",
+    summary: "Configure appearance (Light / Dark / System theme, hover help notes), auto-install updates on startup, and open Versions & Updates….",
+  },
+  autoInstallUpdates: {
+    title: "Auto-Install Updates on Startup",
+    category: "Connection",
+    summary: "When enabled, any verified newer release found on startup is downloaded and installed automatically, then the app restarts.",
+    tip: "Requires a packaged release build and a release with a SHA-256 checksum.",
   },
   theme: {
     title: "Theme",
     category: "Connection",
-    summary: "Switch between Light and Dark appearance.",
+    summary: "Switch between Light, Dark, and System appearance inside Settings.",
   },
 
   // ---------------------------------------------------------------- Workflows
@@ -155,13 +166,13 @@ export const HELP = {
   modeCompare: {
     title: "Compare Mode",
     category: "Workflows",
-    summary: "Run workflows, record, and diff the two boards. Workflow-editing controls are hidden to keep the screen simple.",
+    summary: "Clean two-board comparison workspace: serial connection, diff bar, and side-by-side board panes without workflow authoring controls.",
     shortcut: "Ctrl+E",
   },
   modeEdit: {
     title: "Edit Mode",
     category: "Workflows",
-    summary: "Create, rename, and edit workflows and their steps. Switching back to Compare asks before discarding unsaved changes.",
+    summary: "Full workflow studio: create, import, edit, and run automated workflows with step inspection and the Scripting Guide.",
     shortcut: "Ctrl+E",
   },
   wfEdit: {
@@ -323,6 +334,11 @@ export const HELP = {
     category: "Comparison & Diff",
     summary: "Number of unchanged lines (0–50) to keep visible above and below each difference when Differences Only is enabled.",
   },
+  diffFilters: {
+    title: "Diff Filters",
+    category: "Comparison & Diff",
+    summary: "Open extra comparison normalization options (Ignore whitespace, Ignore case, Ignore blank lines, Strip ANSI, and Context lines).",
+  },
   exportDiff: {
     title: "Export Diff",
     category: "Comparison & Diff",
@@ -422,9 +438,17 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
     id: "modes",
     question: "Where did the workflow editor go? (Compare vs Edit mode)",
     answer:
-      "The app starts in Compare mode, which shows only what you need to run and diff boards: connection, workflow picker, Run, Record, Save Recorded…, Trace, Report, and the diff bar.\n\n" +
-      "Switch to Edit with the Compare | Edit toggle in the workflow bar (or press Ctrl+E) to create, import, and edit workflows. Going back to Compare asks before discarding unsaved edits. Your choice is remembered.",
+      "The app starts in Compare mode, a streamlined workspace with only what you need to connect two boards, capture/load logs, and inspect differences side-by-side.\n\n" +
+      "Switch to Edit with the Compare | Edit toggle in the top bar (or press Ctrl+E) to open the workflow bar, step editor, and Scripting Guide. Going back to Compare asks before discarding unsaved edits. Your choice is remembered.",
     tags: ["edit", "compare", "mode", "toggle", "workflow editor", "ctrl+e", "save"],
+  },
+  {
+    id: "slow-connect",
+    question: "Why does Connect take a long time or stall on some USB-serial adapters?",
+    answer:
+      "Some Windows USB-UART drivers (or Bluetooth/virtual COM ports) block inside the OS port-open call for up to 30 seconds while waking from USB Selective Suspend or handshaking. You can click Cancel at any time while connecting.\n\n" +
+      "If opening takes 1 second or longer, the status bar notes which phase was slow and appends timing details to %APPDATA%\\COMBoardDiff\\serial.log. Also try unchecking DTR/RTS in Serial ⚙ if your board resets or enters bootloader mode on connect.",
+    tags: ["30s", "slow", "delay", "connect", "cancel", "dtr", "rts", "serial.log", "115200"],
   },
   {
     id: "autobaud",
@@ -497,6 +521,7 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
 
 export const SHORTCUTS: readonly ShortcutItem[] = [
   { keys: "F1", action: "Open or close Help & FAQ" },
+  { keys: "Ctrl + E", action: "Switch between Compare and Edit modes" },
   { keys: "Ctrl + S", action: "Save the current workflow" },
   { keys: "Alt + ↑ / Alt + ↓", action: "Jump to the previous / next diff hunk" },
   { keys: "↑ / ↓", action: "Cycle command history in a board CLI input (or navigate steps in the workflow table)" },

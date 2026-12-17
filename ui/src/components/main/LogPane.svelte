@@ -144,8 +144,8 @@
     <span class="muted count">{buf.count} line{buf.count === 1 ? "" : "s"}</span>
     {#if recording}<span class="reccnt">● {app.recordingCount} cmd(s)</span>{/if}
     <div class="acts">
-      <button class="rec" class:active={recording} disabled={app.busy || app.detecting || !app.inTauri}
-        use:help={{ id: "recordBtn", disabledReason: app.busy ? "A workflow is running" : app.detecting ? "Baud detection is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}
+      <button class="rec" class:active={recording} disabled={app.busy || app.detecting || app.connecting || !app.inTauri}
+        use:help={{ id: "recordBtn", disabledReason: app.busy ? "A workflow is running" : app.connecting ? "Connection is in progress" : app.detecting ? "Baud detection is in progress" : !app.inTauri ? "Available in the desktop app" : undefined }}
         onclick={() => app.toggleCapture(slot)}>{recording ? "■ Stop" : "● Record"}</button>
       <button onclick={() => app.loadLog(slot)} disabled={!canEdit}
         use:help={{ id: "loadLog", disabledReason: !app.inTauri ? "Available in the desktop app" : app.busy ? "A workflow is running" : undefined }}>Load…</button>

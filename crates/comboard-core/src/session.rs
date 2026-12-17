@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::diff::{DiffOptions, GOOD_LABEL, TEST_LABEL, compute_side_by_side_diff, format_normalized_diff};
 use crate::dto::{DiffView, ScriptErrorInfo, TestResultView};
-use crate::serial::{PortOpener, SerialConfig, SerialEvent, SerialManager};
+use crate::serial::{PortHalves, PortOpener, SerialConfig, SerialEvent, SerialManager};
 use crate::updater::APP_VERSION;
 use crate::workflow::store::WorkflowStore;
 use crate::workflow::{
@@ -497,6 +497,37 @@ impl Session {
         self.link_down = false;
         self.pending.push(SessionEvent::Connection(self.connection_event()));
         self.idle_status();
+        Ok(())
+    }
+
+    /// Tear down any active connection/run/capture and report "Connecting…" before an off-lock open.
+    pub fn prepare_connect(&mut self, config: &SerialConfig, now: f64) {
+        if self.run_active() {
+            self.abort_run("Disconnected by user", now);
+        }
+        if self.capture.is_some() {
+            self.stop_capture();
+        }
+        let was_connected = self.serial.is_connected();
+        self.serial.disconnect();
+        self.link_down = true;
+        let _ = self.serial.drain_events();
+        if was_connected {
+            self.pending.push(SessionEvent::Connection(ConnectionEvent { connected: false, config: None }));
+        }
+        self.set_status(format!("Connecting to {} @ {}…", config.port, config.baudrate), StatusTone::Busy);
+    }
+
+    /// Attach already-opened [`PortHalves`] after an off-lock open and mark the session connected.
+    pub fn finish_connect(&mut self, config: &SerialConfig, halves: PortHalves, slow_note: Option<&str>) -> Result<(), String> {
+        self.serial.attach(config, halves)?;
+        self.link_down = false;
+        self.pending.push(SessionEvent::Connection(self.connection_event()));
+        if let Some(note) = slow_note {
+            self.set_status(format!("Connected to {} @ {} ({note})", config.port, config.baudrate), StatusTone::Warn);
+        } else {
+            self.idle_status();
+        }
         Ok(())
     }
 

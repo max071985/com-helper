@@ -58,6 +58,13 @@ impl PortOpener for DemoPorts {
             .map_err(|e| e.to_string())?;
         Ok(PortHalves { reader: Box::new(DemoReader { rx: out_rx, left: VecDeque::new() }), writer: Box::new(DemoWriter(in_tx)) })
     }
+
+    fn open_for_probe(&self, config: &SerialConfig) -> Result<PortHalves, String> {
+        if config.port != DEMO_PORT {
+            return SystemPorts.open_for_probe(config);
+        }
+        self.open(config)
+    }
 }
 
 struct DemoReader {
