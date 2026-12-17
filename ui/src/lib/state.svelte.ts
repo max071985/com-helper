@@ -83,6 +83,9 @@ class AppState {
   parity = $state<SerialConfig["parity"]>("None");
   stopbits = $state<SerialConfig["stopbits"]>("1");
   flow = $state<Flow>("None");
+  /** DTR / RTS level after opening (asserted by default; release for boards that reset on them). */
+  dtr = $state(true);
+  rts = $state(true);
   advancedOpen = $state(false);
   lineEnding = $state("\r\n");
   localEcho = $state(false);
@@ -296,6 +299,8 @@ class AppState {
     this.parity = c.parity;
     this.stopbits = c.stopbits;
     this.flow = c.rtscts ? "RTS/CTS" : c.xonxoff ? "XON/XOFF" : "None";
+    this.dtr = c.dtr !== false;
+    this.rts = c.rts !== false;
   }
 
   private applyUiSettings(ui: UiSettings): void {
@@ -312,6 +317,8 @@ class AppState {
       if (s.parity) this.parity = s.parity;
       if (s.stopbits) this.stopbits = s.stopbits;
       this.flow = s.rtscts ? "RTS/CTS" : s.xonxoff ? "XON/XOFF" : "None";
+      this.dtr = s.dtr !== false;
+      this.rts = s.rts !== false;
     }
     if (ui.auto_baud === true) this.baud = AUTO_BAUD;
     if (typeof ui.line_ending === "string" && LINE_ENDINGS.some((l) => l.value === ui.line_ending)) {
@@ -347,6 +354,7 @@ class AppState {
         port: this.portSel, baudrate, bytesize: Number(this.bytesize) || 8,
         parity: this.parity, stopbits: this.stopbits,
         rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
+        dtr: this.dtr, rts: this.rts,
       },
       auto_baud: this.isAutoBaud,
       line_ending: this.lineEnding,
@@ -410,6 +418,7 @@ class AppState {
     return {
       port, baudrate: this.lastNumericBaud || 115200, bytesize: Number(this.bytesize), parity: this.parity, stopbits: this.stopbits,
       rtscts: this.flow === "RTS/CTS", xonxoff: this.flow === "XON/XOFF",
+      dtr: this.dtr, rts: this.rts,
     };
   }
 

@@ -53,6 +53,18 @@ pub struct SerialConfig {
     pub stopbits: String,
     pub rtscts: bool,
     pub xonxoff: bool,
+    /// DTR level after opening (pyserial's `dtr`). Asserted by default; boards that wire DTR to
+    /// a reset / bootloader line (ESP32, Arduino) may need it released.
+    #[serde(default = "default_true")]
+    pub dtr: bool,
+    /// RTS level after opening (pyserial's `rts`); ignored with RTS/CTS flow control, where the
+    /// driver owns the line. Asserted by default.
+    #[serde(default = "default_true")]
+    pub rts: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SerialConfig {
@@ -65,6 +77,8 @@ impl Default for SerialConfig {
             stopbits: "1".into(),
             rtscts: false,
             xonxoff: false,
+            dtr: true,
+            rts: true,
         }
     }
 }
@@ -375,7 +389,12 @@ impl PortOpener for SystemPorts {
             if matches!(config.parity.as_str(), "Mark" | "Space") || config.stopbits == "1.5" {
                 return Err(format!("{} parity / {} stop bits are only supported on Windows.", config.parity, config.stopbits));
             }
-            let port = builder.open().map_err(|e| describe_open_error(&config.port, &e))?;
+            let mut port = builder.open().map_err(|e| describe_open_error(&config.port, &e))?;
+            // Best effort, like pyserial: not every adapter exposes the modem lines.
+            let _ = serialport::SerialPort::write_data_terminal_ready(&mut *port, config.dtr);
+            if !config.rtscts {
+                let _ = serialport::SerialPort::write_request_to_send(&mut *port, config.rts);
+            }
             let reader = port.try_clone().map_err(|e| e.to_string())?;
             Ok(PortHalves { reader: Box::new(reader), writer: Box::new(port) })
         }
@@ -390,7 +409,7 @@ fn describe_open_error(port: &str, e: &serialport::Error) -> String {
 }
 
 /// Mirrors pyserial's `_reconfigure_port` on Windows for what `serialport` cannot express:
-/// Mark / Space parity, 1.5 stop bits, DTR asserted, RTS asserted or CTS handshake, and RTS/CTS
+/// Mark / Space parity, 1.5 stop bits, DTR and RTS as configured (asserted by default) or CTS handshake, and RTS/CTS
 /// plus XON/XOFF together. Also gives writes a long timeout (pyserial blocks) while leaving the
 /// read timeouts alone.
 #[cfg(windows)]
@@ -408,7 +427,9 @@ fn apply_extended_settings(port: &serialport::COMPort, config: &SerialConfig) ->
     const F_IN_X: u32 = 1 << 9;
     const RTS_MASK: u32 = 0b11 << 12;
     const DTR_CONTROL_ENABLE: u32 = 1 << 4;
+    const DTR_CONTROL_DISABLE: u32 = 0;
     const RTS_CONTROL_ENABLE: u32 = 1 << 12;
+    const RTS_CONTROL_DISABLE: u32 = 0;
     const RTS_CONTROL_HANDSHAKE: u32 = 0b10 << 12;
 
     let os_err = || format!("could not configure port: {}", io::Error::last_os_error());
@@ -437,11 +458,11 @@ fn apply_extended_settings(port: &serialport::COMPort, config: &SerialConfig) ->
         }
         // DTR on, DSR flow off; RTS on or CTS handshake; XON/XOFF independent of RTS/CTS.
         dcb._bitfield &= !(DTR_MASK | RTS_MASK | F_OUTX_CTS_FLOW | F_OUTX_DSR_FLOW | F_OUT_X | F_IN_X);
-        dcb._bitfield |= DTR_CONTROL_ENABLE;
+        dcb._bitfield |= if config.dtr { DTR_CONTROL_ENABLE } else { DTR_CONTROL_DISABLE };
         if config.rtscts {
             dcb._bitfield |= RTS_CONTROL_HANDSHAKE | F_OUTX_CTS_FLOW;
         } else {
-            dcb._bitfield |= RTS_CONTROL_ENABLE;
+            dcb._bitfield |= if config.rts { RTS_CONTROL_ENABLE } else { RTS_CONTROL_DISABLE };
         }
         if config.xonxoff {
             dcb._bitfield |= F_OUT_X | F_IN_X;

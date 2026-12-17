@@ -104,6 +104,18 @@ export const HELP = {
     category: "Connection",
     summary: "Handshake method (None, hardware RTS/CTS, or software XON/XOFF) to pause transmission when buffers fill.",
   },
+  dtr: {
+    title: "DTR",
+    category: "Connection",
+    summary: "Level of the DTR (Data Terminal Ready) line when the port is opened. On by default, like a terminal program.",
+    tip: "If a board restarts or sits in its bootloader every time you connect, try turning DTR and RTS off: many ESP32 / Arduino-style boards wire these lines to their reset and boot pins.",
+  },
+  rts: {
+    title: "RTS",
+    category: "Connection",
+    summary: "Level of the RTS (Request To Send) line when the port is opened. On by default. Not used with RTS/CTS flow control, where the driver controls the line.",
+    tip: "See DTR: boards with auto-reset wiring can be held in reset by these lines.",
+  },
   demoBadge: {
     title: "Demo Mode",
     category: "Connection",

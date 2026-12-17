@@ -33,6 +33,9 @@ export interface SerialConfig {
   stopbits: "1" | "1.5" | "2";
   rtscts: boolean;
   xonxoff: boolean;
+  /** DTR / RTS level after opening; asserted (true) when absent. */
+  dtr?: boolean;
+  rts?: boolean;
 }
 
 export interface PortInfo {
